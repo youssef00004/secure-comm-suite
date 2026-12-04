@@ -84,6 +84,16 @@ rejected even after the client restarts. The 5-minute freshness window (`max_age
 a parameter of `open_envelope`, because a recipient who was offline for longer than the window would
 otherwise lose legitimate messages. The demo and the tests use the default.
 
+**Key rotation.** When a user rotates, the client signs
+`{"type":"key_rotation","user","old_public_key","new_public_key"}` with **both** the old and the new
+private key and uploads it with the new public key (`update_public_key`, which also requires the
+password). The server copies `old_public_key` from its own records. A contact who trusted the old key
+verifies both signatures and moves its trust to the new key automatically. A contact who already
+trusts the new key also accepts messages that were signed with the old key just before the rotation.
+The rotating user keeps the archived private keys loaded, so messages that were already encrypted to
+the old key can still be read. A malicious server cannot produce the new-key signature, so it cannot
+use this path to slip in a key of its own (`test_forged_rotation_proof_is_rejected`).
+
 ## 8. Registration and login
 
 {{register_login.mmd}}
