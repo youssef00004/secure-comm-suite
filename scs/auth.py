@@ -169,14 +169,26 @@ class UserStore:
             record = self._load().get(username)
             return record["public_key_pem"] if record else None
 
-    def set_public_key(self, username: str, public_key_pem: str) -> None:
-        """Replace a user's public key (key rotation). The caller must have re-authenticated the user."""
+    def get_rotation(self, username: str) -> dict[str, str] | None:
+        """Return the last key-rotation proof ``{old_public_key, signature}`` published by ``username``."""
+        with self._lock:
+            record = self._load().get(username)
+            return record.get("rotation") if record else None
+
+    def set_public_key(self, username: str, public_key_pem: str,
+                       rotation: dict[str, str] | None = None) -> None:
+        """Replace a user's public key (key rotation). The caller must have re-authenticated the user.
+
+        ``rotation`` optionally stores a statement signed with the *old* key vouching for the new one,
+        which contacts use to follow the change without a TOFU warning.
+        """
         pk.RSAPublicKey.from_pem(public_key_pem)  # validate before storing
         with self._lock:
             users = self._load()
             if username not in users:
                 raise AuthenticationError(INVALID_CREDENTIALS)
             users[username]["public_key_pem"] = public_key_pem
+            users[username]["rotation"] = rotation
             self._save(users)
 
 
