@@ -85,6 +85,12 @@ def test_public_pem_round_trip(rsa_pair) -> None:
     assert hash(pub) == hash(pk.RSAPublicKey.from_pem(pem))
 
 
+def test_public_from_pem_refuses_private_key(rsa_pair) -> None:
+    unencrypted_private_pem = rsa_pair[0]._key.export_key(format="PEM")
+    with pytest.raises(ValueError):
+        pk.RSAPublicKey.from_pem(unencrypted_private_pem)
+
+
 def test_private_pem_is_encrypted_and_password_protected(rsa_pair) -> None:
     priv, pub = rsa_pair
     pem = priv.to_pem("correct horse 1")

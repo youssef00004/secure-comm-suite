@@ -54,8 +54,14 @@ class RSAPublicKey:
 
     @classmethod
     def from_pem(cls, pem: bytes | str) -> "RSAPublicKey":
-        """Parse a public key PEM; raise ``ValueError`` if it is not a valid RSA public key."""
+        """Parse a public key PEM; raise ``ValueError`` if it is not a valid RSA public key.
+
+        A PEM that contains a *private* key is refused rather than silently reduced to its public
+        half: accepting it would let a buggy client upload its private key to the server directory.
+        """
         key = RSA.import_key(pem)
+        if key.has_private():
+            raise ValueError("expected a public key but got a private key")
         return cls(key)
 
     def __eq__(self, other: object) -> bool:
