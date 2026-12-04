@@ -189,6 +189,26 @@ def test_cannot_send_as_someone_else(alice_bob) -> None:
         alice.request("no_such_command")
 
 
+def test_oversized_envelope_refused(alice_bob) -> None:
+    alice, _ = alice_bob
+    with pytest.raises(ProtocolError, match="too large"):
+        alice.request("send", envelope={"from": "alice", "to": "bob", "pad": "x" * (1024 * 1024 + 1)})
+
+
+def test_idle_connection_is_dropped(tmp_path: Path) -> None:
+    srv, _ = start_in_thread(host="127.0.0.1", port=0, data_dir=tmp_path / "s", idle_timeout=0.5)
+    try:
+        sock = socket.create_connection(("127.0.0.1", srv.port), timeout=5)
+        from scs.protocol import recv_frame
+        recv_frame(sock)  # server hello, then we stay silent
+        sock.settimeout(5)
+        assert sock.recv(1) == b""  # server closed the connection after the idle timeout
+        sock.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_registration_rules_over_network(server: SCSServer, tmp_path: Path) -> None:
     c = make_client(server, tmp_path, "carol")
     with pytest.raises(RegistrationError):

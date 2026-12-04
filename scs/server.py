@@ -40,6 +40,8 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5050
 DEFAULT_PASSPHRASE = "scs-dev-server-passphrase"  # override with SCS_SERVER_PASSPHRASE
 MAX_INBOX = 1000  # envelopes per user, to bound disk usage
+MAX_ENVELOPE = 1024 * 1024  # bytes of JSON per envelope (text messages are tiny)
+IDLE_TIMEOUT = 300.0  # seconds a connection may stay silent before the server drops it
 
 
 def load_or_create_server_key(data_dir: Path, passphrase: str) -> pk.RSAPrivateKey:
@@ -60,6 +62,7 @@ class _Handler(socketserver.BaseRequestHandler):
 
     def handle(self) -> None:
         peer = f"{self.client_address[0]}:{self.client_address[1]}"
+        self.request.settimeout(self.server.idle_timeout)  # silent clients must not pin a thread forever
         try:
             channel = protocol.server_handshake(self.request, self.server.private_key)
         except (SCSError, OSError, ValueError) as exc:
@@ -88,8 +91,10 @@ class SCSServer(socketserver.ThreadingTCPServer):
 
     def __init__(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
                  data_dir: str | Path = Path("data") / "server", passphrase: str | None = None,
-                 session_ttl: float = 30 * 60, lockout_seconds: float = 60.0) -> None:
+                 session_ttl: float = 30 * 60, lockout_seconds: float = 60.0,
+                 idle_timeout: float = IDLE_TIMEOUT) -> None:
         self.data_dir = Path(data_dir)
+        self.idle_timeout = idle_timeout
         self.inbox_dir = self.data_dir / "inbox"
         self.inbox_dir.mkdir(parents=True, exist_ok=True)
         passphrase = passphrase or os.environ.get("SCS_SERVER_PASSPHRASE", DEFAULT_PASSPHRASE)
@@ -150,6 +155,8 @@ class SCSServer(socketserver.ThreadingTCPServer):
         env = req.get("envelope")
         if not isinstance(env, dict):
             raise ProtocolError("missing envelope")
+        if len(json.dumps(env)) > MAX_ENVELOPE:
+            raise ProtocolError("envelope too large")
         if env.get("from") != user:
             raise AuthenticationError("envelope sender does not match the logged-in user")
         recipient = env.get("to")
