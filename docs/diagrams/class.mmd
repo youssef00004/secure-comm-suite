@@ -1,0 +1,78 @@
+classDiagram
+    class RSAPublicKey {
+        +to_pem() bytes
+        +from_pem(pem) RSAPublicKey$
+        +to_der() bytes
+    }
+    class RSAPrivateKey {
+        +public_key() RSAPublicKey
+        +to_pem(password) bytes
+        +from_pem(pem, password) RSAPrivateKey$
+    }
+    class EncryptionWorker {
+        +in_queue: Queue
+        +out_queue: Queue
+        +key: bytes
+        +run()
+    }
+    class KeyStore {
+        +base_dir: Path
+        +username: str
+        +create(password)
+        +exists() bool
+        +load_private(password) RSAPrivateKey
+        +public_key() RSAPublicKey
+        +fingerprint() str
+        +rotate(password) str
+        +check_trust(user, key) str
+        +retrust(user, key)
+    }
+    class UserStore {
+        +path: Path
+        +register(username, password, public_key_pem)
+        +verify(username, password)
+        +get_public_key(username) str
+        +set_public_key(username, pem)
+        +list_users() list
+    }
+    class SessionManager {
+        +ttl: float
+        +create(username) str
+        +validate(token) str
+        +revoke(token)
+    }
+    class SecureChannel {
+        +sock: socket
+        +session_key: bytes
+        +client_handshake(sock, pin_path)$ SecureChannel
+        +server_handshake(sock, server_key)$ SecureChannel
+        +send(obj)
+        +recv() dict
+    }
+    class Client {
+        +register(password)
+        +login(password)
+        +send_message(to, text)
+        +fetch_messages() list
+        +rotate_keys(password)
+        +contact_fingerprint(user) str
+    }
+    class SCSServer {
+        +users: UserStore
+        +sessions: SessionManager
+        +handle_command(req) dict
+    }
+    class Vault {
+        +encrypt_files(paths, workers) list
+        +decrypt_file(path, password) Path
+    }
+    RSAPrivateKey --> RSAPublicKey
+    KeyStore --> RSAPrivateKey
+    KeyStore --> RSAPublicKey
+    Client --> KeyStore
+    Client --> SecureChannel
+    SCSServer --> UserStore
+    SCSServer --> SessionManager
+    SCSServer --> SecureChannel
+    Vault --> KeyStore
+    Vault --> EncryptionWorker

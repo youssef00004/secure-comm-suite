@@ -1,0 +1,20 @@
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant S as Server
+    C->>S: TCP connect
+    S->>C: hello {server_public_key PEM}
+    C->>C: fp = SHA-256(DER(server key))
+    alt first connection
+        C->>C: pin fp in data/clients/<user>/server_fingerprint.txt
+    else pinned fp differs
+        C-->>S: close connection
+        Note over C: raise KeyPinningError (possible MITM)
+    end
+    C->>C: K = random 256-bit session key
+    C->>S: key_exchange {RSA-OAEP(server_pub, K)}
+    S->>S: K = RSA-OAEP-decrypt(server_priv)
+    Note over C,S: every later frame = AES-GCM(K, nonce, AAD = direction|seq)
+    C->>S: frame seq=0 (c2s)
+    S->>C: frame seq=0 (s2c)
+    Note over C,S: receiver rejects repeated / out-of-order seq (ReplayError)

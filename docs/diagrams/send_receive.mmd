@@ -1,0 +1,25 @@
+sequenceDiagram
+    autonumber
+    participant A as Alice (client)
+    participant S as Server
+    participant B as Bob (client)
+    A->>S: get_public_key("bob") [token]
+    S->>A: bob public key PEM
+    A->>A: TOFU check of bob fingerprint
+    A->>A: payload = {body, sha256(body)}
+    A->>A: K = fresh AES-256 key, wrapped = RSA-OAEP(bob_pub, K)
+    A->>A: nonce, ct, tag = AES-GCM(K, payload, AAD = msg_id|from|to|ts)
+    A->>A: signature = RSA-PSS(alice_priv, canonical JSON)
+    A->>S: send(envelope) [token]
+    S->>S: append to inbox/bob.json (ciphertext only)
+    B->>S: fetch [token]
+    S->>B: envelopes (inbox cleared)
+    B->>S: get_public_key("alice")
+    S->>B: alice public key PEM
+    B->>B: TOFU check of alice fingerprint
+    B->>B: 1 verify PSS signature
+    B->>B: 2 unwrap K with bob_priv (OAEP)
+    B->>B: 3 AES-GCM decrypt + tag check
+    B->>B: 4 recompute SHA-256(body) and compare
+    B->>B: 5 msg_id not seen, timestamp within 5 min
+    B->>B: show body + report {signature_ok, integrity_ok, fresh}

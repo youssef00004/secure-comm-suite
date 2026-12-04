@@ -1,0 +1,27 @@
+sequenceDiagram
+    autonumber
+    participant U as User
+    participant C as Client
+    participant S as Server
+    participant DB as UserStore (users.json)
+    U->>C: register (password via getpass)
+    C->>C: KeyStore.create(password): RSA keypair, private key PKCS#8 + scrypt + AES-256
+    C->>S: register {username, password, public_key_pem} (inside SecureChannel)
+    S->>DB: check username regex, password policy, duplicates
+    S->>DB: salt = 16 random bytes, hash = scrypt(password, salt, N=2^14, r=8, p=1)
+    S->>C: ok + server stores public key in directory
+    U->>C: login (password)
+    C->>S: login {username, password}
+    S->>DB: locked_until > now?
+    alt locked
+        S->>C: error AccountLockedError
+    else
+        S->>DB: recompute scrypt, hmac.compare_digest
+        alt match
+            S->>DB: failed_attempts = 0
+            S->>C: token = secrets.token_urlsafe(32) (30 min TTL)
+        else mismatch or unknown user
+            S->>DB: failed_attempts += 1 (5 -> lock 60 s)
+            S->>C: "invalid username or password" (same message for both)
+        end
+    end
