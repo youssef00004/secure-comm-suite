@@ -1,0 +1,40 @@
+flowchart TB
+    subgraph Client["Client side (one per user)"]
+        CLI["cli.py<br/>input() menu"]
+        DEMO["demo.py"]
+        CL["client.py<br/>Client API"]
+        KS["key_management.py<br/>KeyStore + TOFU"]
+        VA["vault.py<br/>encrypted files at rest"]
+    end
+    subgraph Server["Server side"]
+        SV["server.py<br/>ThreadingTCPServer relay"]
+        AU["auth.py<br/>UserStore + SessionManager"]
+        INB[("data/server/inbox/*.json<br/>ciphertext only")]
+        USR[("data/server/users.json<br/>scrypt hashes + public keys")]
+    end
+    subgraph Shared["Shared"]
+        PR["protocol.py<br/>framing, SecureChannel, envelopes"]
+        EX["exceptions.py"]
+    end
+    subgraph Crypto["Crypto primitives (only modules allowed to import pycryptodome)"]
+        BC["block_cipher.py<br/>AES-256-GCM + EncryptionWorker"]
+        PK["public_key.py<br/>RSA-2048 OAEP / PSS / hybrid"]
+        HA["hashing.py<br/>SHA-256 / HMAC / MD5 (insecure)"]
+        AFS["aes_from_scratch.py<br/>educational AES-128"]
+    end
+    CLI --> CL
+    DEMO --> CL
+    CLI --> VA
+    CL --> KS
+    CL --> PR
+    VA --> BC
+    VA --> KS
+    KS --> PK
+    PR --> BC
+    PR --> PK
+    PR --> HA
+    CL <-->|"TCP, encrypted frames"| SV
+    SV --> PR
+    SV --> AU
+    SV --> INB
+    AU --> USR
