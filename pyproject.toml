@@ -1,0 +1,14 @@
+[project]
+name = "secure-comm-suite"
+version = "1.0.0"
+description = "Secure Communication Suite - university cryptography project"
+requires-python = ">=3.10"
+dependencies = ["pycryptodome>=3.18"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.coverage.run]
+source = ["scs"]
+omit = ["scs/cli.py"]
