@@ -1,0 +1,458 @@
+# HANDOFF — Secure Communication Suite
+
+This is the source document for the final Word report and the four phase presentations. Every
+number in it comes from a real run on the development machine (Windows 11, Intel 64-bit,
+Python 3.12.3, pycryptodome 4.7.0, 4 December 2026).
+
+---
+
+## 1. Project summary and technology choices
+
+The Secure Communication Suite (SCS) is a Python command-line system for secure messaging and secure
+file storage. A threaded TCP **relay server** keeps user accounts (salted scrypt password hashes and
+public keys) and per-user inboxes. **Clients** register with an RSA-2048 key pair, log in to get a
+session token, and send each other messages that are **encrypted and signed end to end**: the server
+only ever stores ciphertext. Every client↔server connection runs inside a **SecureChannel**. The
+server's RSA key is pinned on first use, an AES-256 session key is exchanged with RSA-OAEP, and every
+frame is AES-GCM with sequence numbers. An **encrypted vault** protects files at rest, encrypting
+batches of files in parallel with the fixed `EncryptionWorker` thread from the provided skeleton. The
+project was built in four phases on separate git branches, each finished with a written code review.
+
+| Choice | Justification |
+|---|---|
+| Python 3.10+ / pycryptodome | Portable (Windows/macOS/Linux) and readable for a course. pycryptodome provides vetted AES-GCM, RSA-OAEP/PSS and SHA-2 implementations. |
+| AES-256-GCM | Authenticated encryption (confidentiality + integrity in one primitive), the AEAD used by TLS 1.3, hardware-accelerated. |
+| RSA-2048 OAEP (SHA-256) | Randomised, CCA-secure key transport. Avoids PKCS#1 v1.5 padding-oracle attacks. |
+| RSA-2048 PSS (SHA-256) | Modern randomised signature scheme with a tight security proof. |
+| SHA-256 / HMAC-SHA256 | Collision-resistant standard hash. MD5 is included only as a labelled insecure comparison. |
+| scrypt (N=2^14, r=8, p=1) + 16-byte salt | Memory-hard password hashing that slows GPU/ASIC brute force of a stolen database. Available in the standard library. |
+| PKCS#8 + scrypt + AES-256-CBC for private keys | Standard encrypted key container, so a stolen key file is useless without the password. |
+| TOFU fingerprints + server key pinning | Simple MITM defence without running a certificate authority. |
+| `socketserver.ThreadingTCPServer`, JSON frames | Standard library only, easy to inspect and test. |
+| pytest + pytest-cov | Concise tests, fixtures for temporary directories, coverage measurement. |
+
+---
+
+## 2. Answers to the phase questions
+
+### Phase 1 — Design & planning
+
+#### P1.1 What are the key components of the Secure Communication Suite?
+
+The suite has three layers (see `docs/architecture.md`, component diagram). The **crypto primitives
+layer** is `scs/block_cipher.py` (AES-256-GCM and the fixed `EncryptionWorker`),
+`scs/public_key.py` (RSA-2048 with the `RSAPublicKey`/`RSAPrivateKey` wrappers),
+`scs/hashing.py` (SHA-256/HMAC) and the educational `scs/aes_from_scratch.py`. The **security
+services layer** is `scs/key_management.py` (`KeyStore`), `scs/auth.py` (`UserStore`,
+`SessionManager`), `scs/protocol.py` (framing, `SecureChannel`, envelopes) and `scs/vault.py`
+(`Vault`). The **application layer** is `scs/server.py` (`SCSServer`), `scs/client.py` (`Client`),
+`scs/cli.py` (menus) and `demo.py`. Errors are shared through `scs/exceptions.py`. A design rule
+("crypto isolation") lets only the three primitive modules import pycryptodome, and
+`tests/test_isolation.py` enforces it. This keeps the cryptography in one replaceable place.
+
+#### P1.2 Which cryptographic techniques are used?
+
+Symmetric encryption uses **AES-256-GCM** with a fresh random 96-bit nonce for each encryption
+(`block_cipher.encrypt`), and **AES-128** is also implemented by hand for teaching
+(`aes_from_scratch.aes128_encrypt_block`). Public-key cryptography uses **RSA-2048**: **OAEP-SHA256**
+to wrap AES keys (`public_key.wrap_key`) and **PSS-SHA256** for signatures (`public_key.sign`). The two
+are combined into **hybrid encryption** (`public_key.hybrid_encrypt`). Integrity uses **SHA-256**
+(`hashing.sha256_bytes`/`sha256_file`) and **HMAC-SHA256** with constant-time comparison
+(`hashing.verify_hmac`). Passwords are stored with **scrypt** and a per-user salt
+(`auth.hash_password`), and private keys are stored as **PKCS#8 encrypted with scrypt + AES-256**
+(`RSAPrivateKey.to_pem`). Public keys are identified by **SHA-256 fingerprints**
+(`public_key.fingerprint`). Session tokens come from **`secrets.token_urlsafe(32)`**.
+
+#### P1.3 What are the main functions of each module?
+
+`block_cipher`: `generate_key`, `encrypt`, `decrypt`, `encrypt_file`, `decrypt_file`,
+`EncryptionWorker`. `public_key`: `generate_keypair`, `wrap_key`/`unwrap_key`, `sign`/`verify`,
+`hybrid_encrypt`/`hybrid_decrypt`, `fingerprint`. `hashing`: `sha256_bytes`, `sha256_file`,
+`hmac_sha256`, `verify_hmac`, `md5_insecure`. `key_management.KeyStore`: `create`, `load_private`,
+`public_key`, `fingerprint`, `rotate`, `check_trust`, `retrust`. `auth.UserStore`: `register`,
+`verify`, `get_public_key`, `set_public_key`. `auth.SessionManager`: `create`, `validate`,
+`revoke`. `protocol`: `send_frame`/`recv_frame`, `client_handshake`/`server_handshake`,
+`SecureChannel.send/recv`, `build_envelope`, `open_envelope`. `server.SCSServer.handle_command`
+dispatches `register`, `login`, `get_public_key`, `list_users`, `send`, `fetch`,
+`update_public_key` and `logout`. `client.Client` exposes `register`, `login`, `send_message`,
+`fetch_messages`, `rotate_keys` and `contact_fingerprint`. `vault.Vault` provides
+`encrypt_files`, `decrypt_file` and `decrypt_all`. The full API is in section 4.
+
+### Phase 2 — Crypto modules
+
+#### P2.1 How does the block cipher module work?
+
+`block_cipher.encrypt(plaintext, key, aad)` creates a **new** AES-GCM cipher object with a fresh
+12-byte nonce from the OS CSPRNG. It authenticates the associated data and returns `{nonce,
+ciphertext, tag}` (16-byte tag). `decrypt` rebuilds the cipher with the stored nonce and calls
+`decrypt_and_verify`. That call checks the tag before any plaintext is released, and any failure
+(wrong key, modified ciphertext, tag, nonce or AAD) is turned into `IntegrityError`. Files use the
+`SCS1` format (`magic | nonce | tag | ciphertext`), and the magic bytes are also authenticated as AAD.
+The skeleton's `EncryptionWorker` is kept as a queue-consuming thread but fixed: it uses a new
+nonce per item, outputs `WorkResult(item_id, nonce, ciphertext, tag, error)`, takes the key from the
+caller (or per item), and catches every per-item exception (see section 8). Internally AES runs the
+SubBytes / ShiftRows / MixColumns / AddRoundKey rounds that `aes_from_scratch.py` implements
+step by step. That implementation matches FIPS-197 and pycryptodome on 50 random blocks.
+
+#### P2.2 What is the role of the public key module?
+
+`public_key.py` solves key distribution and gives message origin authentication. A sender never
+shares a secret in advance. For each message it generates a fresh AES-256 key, wraps it with the
+recipient's public key using RSA-OAEP (`wrap_key`), and only the recipient's private key can unwrap
+it (`unwrap_key`). The same module signs data with RSA-PSS (`sign`). Anyone holding the sender's
+public key can check that the data came from the sender and was not changed (`verify`, which returns
+a bool). `hybrid_encrypt` combines the two directions of use (RSA for the key, AES-GCM for the data),
+which the benchmark shows is about 900× faster than RSA alone on 10 MB. The module also generates
+2048-bit key pairs, refuses shorter ones, computes fingerprints, and keeps keys inside the
+`RSAPublicKey` / `RSAPrivateKey` wrappers. A private key is only exported with a password.
+
+#### P2.3 How does hashing ensure data integrity?
+
+SHA-256 maps any input to a 256-bit digest. Changing even one bit of the input changes the digest
+unpredictably, and finding two inputs with the same digest is infeasible. Before encrypting a
+message, `build_envelope` puts `sha256(body)` into the payload. After decrypting, `open_envelope`
+recomputes the digest and compares it with `hashing.digests_equal` (constant time), raising
+`IntegrityError` on a mismatch (`test_sha256_mismatch_detected`). The vault and the CLI report the
+SHA-256 of the original and the decrypted file, so users can see they are identical
+(`test_batch_encrypt_10_files_4_workers_and_decrypt`, demo step 10). A bare hash can be recomputed by
+an attacker, so in SCS digests are always protected by a key: inside AES-GCM ciphertext, under an
+RSA-PSS signature (which hashes with SHA-256 internally), or as an HMAC (`hmac_sha256`). MD5 is
+only offered as `md5_insecure`, with documented collision attacks.
+
+### Phase 3 — Key management & authentication
+
+#### P3.1 How does the key management module secure key distribution and storage?
+
+**Storage:** `KeyStore.create` writes the private key only as encrypted PKCS#8 (scrypt-derived key,
+AES-256-CBC). `load_private` raises `AuthenticationError` on a wrong password, and a test checks
+that no plaintext PEM header is ever written (`test_private_key_file_is_not_plaintext_pem`). Files
+are written atomically. **Distribution:** only public keys leave the machine (uploaded at
+registration). Contacts' keys come from the server directory but are checked with **TOFU**:
+`check_trust` remembers the first fingerprint per contact in `trusted_keys.json` and raises
+`UntrustedKeyError` if a different key appears, until the user calls `retrust` after verifying the
+fingerprint out of band (`test_tofu_detects_changed_key`, `test_unvouched_key_change_is_refused`).
+The server key is pinned the same way (`server_fingerprint.txt`). **Session keys** are never stored:
+each message and each vault file gets a new AES-256 key that only exists wrapped with RSA.
+**Rotation:** `rotate` checks the password, archives the old pair as `*.revoked.pem`, writes a new
+pair, and restores the old pair if anything fails. The client publishes the new key with a statement
+signed by both the old and the new key, so contacts move their trust automatically and messages that
+were already in flight remain readable.
+
+#### P3.2 Which authentication mechanisms are implemented?
+
+1. **Password authentication** (`auth.UserStore`): username regex `^[a-z0-9_]{3,20}$`, password policy (at least 8 characters, a letter and a digit), and scrypt with a 16-byte random salt and stored parameters. Verification uses `hmac.compare_digest`.
+2. **Brute-force protection:** 5 consecutive failures lock the account for 60 seconds (`AccountLockedError`). Unknown users and wrong passwords give the same message, and both pay for a scrypt computation.
+3. **Session tokens** (`auth.SessionManager`): 256-bit random tokens with a 30-minute lifetime, required by every command except register/login and revocable through `logout`.
+4. **Re-authentication** for sensitive actions: `update_public_key` needs the password again, not just the token.
+5. **Server authentication:** the client verifies the pinned RSA key, and the server proves it holds the private key by sending the first encrypted frame (`handshake_ok`).
+6. **Message origin authentication:** every envelope carries an RSA-PSS signature that is checked against the sender's trusted key.
+
+#### P3.3 How are user identities verified?
+
+Identity is checked at three levels. At login, the server checks the password against the salted
+scrypt hash and issues a token. From then on the token identifies the user, and the server refuses an
+envelope whose `from` field differs from the token's user (`test_cannot_send_as_someone_else`).
+Between users, identity is the RSA key pair: the recipient verifies the PSS signature with the
+sender's public key and only accepts that key if its fingerprint matches the one trusted on first
+contact. A forged message signed with another key is therefore rejected even if the server is
+malicious (`test_forged_rotation_proof_is_rejected`). Users can compare fingerprints in the CLI
+(menu 5) and over another channel such as a phone call. The server is identified by its pinned
+fingerprint. A different key raises `KeyPinningError` before any password is sent
+(`test_changed_server_key_triggers_pinning_error`, demo step 9).
+
+### Phase 4 — Integration & testing
+
+#### P4.1 How are the modules integrated?
+
+`client.Client` is the integration point. `register` creates the `KeyStore` and sends the public key
+through `protocol.client_handshake` → `SecureChannel` to `server.SCSServer`, which validates it with
+`auth.UserStore.register`. `send_message` gets the recipient's key (`get_public_key`), applies
+TOFU (`KeyStore.check_trust`), builds the envelope with `protocol.build_envelope` (which uses
+`block_cipher`, `public_key` and `hashing`) and sends it with a token checked by
+`SessionManager.validate`. `fetch_messages` runs `protocol.open_envelope` for each stored envelope
+and returns the verification report. `vault.Vault` combines `KeyStore` (owner key),
+`public_key.wrap_key` (per-file key) and a pool of `block_cipher.EncryptionWorker` threads. Above
+everything, `cli.py` and `demo.py` only call the `Client`/`Vault` APIs. Integration is tested with a
+real server on an ephemeral port (`tests/test_integration.py`).
+
+#### P4.2 What tests were conducted?
+
+There are 133 automated pytest tests in 10 files, all passing, with **96 % line coverage** of `scs/`
+(cli.py excluded, see section 5). **Unit tests** check every primitive against known vectors (FIPS-197
+C.1/B, SHA-256 "abc", RFC 4231 HMAC). They also check security properties: tampering with ciphertext,
+tag, nonce or AAD is detected; 1000 nonces are unique; wrong keys fail; signatures fail on modified
+data; private keys are refused as public keys; files are not overwritten; lockout and token expiry
+work with an injected clock. **Protocol tests** cover framing limits, pinning, and replayed, tampered
+and reflected frames, plus tampering with every envelope field, stale/future timestamps and a body
+digest mismatch. **Integration tests** cover two-way messaging; a wire capture proving that no
+plaintext, password or token crosses the network; inbox tampering; replay (also after a client
+restart); an impostor server; missing or forged tokens; sender spoofing; lockout over the network;
+key rotation with in-flight messages; forged rotation proofs; and server limits. **Vault tests**
+encrypt 10 files with 4 workers and compare hashes. An isolation test enforces the crypto layering.
+Beyond pytest, the CLI was driven end to end by a script, `demo.py` was run, and a benchmark was taken.
+
+#### P4.3 How does the suite secure internet services?
+
+For **data in transit**, all client↔server traffic runs in a SecureChannel. The server's pinned RSA
+key stops MITM. The RSA-OAEP exchange gives a fresh AES-256 session key per connection. AES-GCM frames
+with `direction|seq` AAD stop eavesdropping, tampering, replay, reordering and reflection. The wire
+capture test confirms nothing readable is sent. On top of that, messages are **end-to-end** encrypted
+for the recipient and signed by the sender, so even the relay server cannot read or forge them. For
+**data at rest**, the server stores only ciphertext envelopes and scrypt hashes
+(`test_server_stores_only_ciphertext_and_hashes`), private keys are encrypted with the user's
+password, and the vault encrypts files with per-file AES-256-GCM keys wrapped with RSA. For
+**availability and abuse**, there is account lockout, token expiry, a 16 MB frame limit, a 1 MB
+envelope limit, a 1000-message inbox limit and a 300-second idle timeout.
+
+---
+
+## 3. Traceability matrix
+
+| User story | Requirements | Module / function | Tests |
+|---|---|---|---|
+| US-1 Encrypt messages with a block cipher | FR-1, FR-2, FR-3, FR-5 | `block_cipher.encrypt/decrypt/encrypt_file/decrypt_file`, `aes_from_scratch.aes128_encrypt_block` | `test_round_trip`, `test_same_plaintext_twice_differs`, `test_nonces_unique_over_many_calls`, `test_tampering_detected[*]`, `test_wrong_aad_detected`, `test_wrong_key_fails`, `test_file_round_trip`, `test_fips197_appendix_c1`, `test_50_random_blocks_match_pycryptodome` |
+| US-2 Share keys using public key crypto | FR-6, FR-8, FR-18, FR-19 | `public_key.wrap_key/unwrap_key/hybrid_encrypt`, `protocol.build_envelope`, `protocol.client_handshake` | `test_oaep_round_trip`, `test_oaep_is_randomised`, `test_unwrap_with_wrong_key_fails`, `test_hybrid_round_trip`, `test_handshake_pins_and_encrypts`, `test_envelope_round_trip` |
+| US-3 Verify integrity of received messages | FR-7, FR-9, FR-20 | `public_key.sign/verify`, `hashing.sha256_bytes/verify_hmac`, `protocol.open_envelope`, `Client.fetch_messages` | `test_sign_verify`, `test_modified_data_or_signature_fails`, `test_envelope_tampering_detected[*]`, `test_sha256_mismatch_detected`, `test_message_tampered_in_server_inbox_is_rejected`, `test_replayed_envelope_is_rejected_even_after_restart`, `test_hmac_verify_ok_and_fail` |
+| US-4 Manage keys securely | FR-10 – FR-13 | `KeyStore.create/load_private/fingerprint/rotate/check_trust/retrust`, `public_key.fingerprint`, `Client.rotate_keys` | `test_wrong_password_cannot_load`, `test_private_key_file_is_not_plaintext_pem`, `test_fingerprint_stable`, `test_rotation_changes_fingerprint_and_archives`, `test_failed_rotation_restores_old_key`, `test_tofu_detects_changed_key`, `test_key_rotation_then_new_message_works`, `test_messages_in_flight_during_rotation_are_accepted`, `test_forged_rotation_proof_is_rejected` |
+| US-5 Authenticate to the system | FR-14 – FR-17 | `UserStore.register/verify`, `SessionManager.create/validate`, `SCSServer.handle_command` | `test_duplicate_rejected`, `test_weak_password_rejected[*]`, `test_same_password_different_hashes`, `test_unknown_user_same_error_as_wrong_password`, `test_lockout_after_5_failures_and_unlock`, `test_session_token_valid_and_expires`, `test_requests_without_valid_token_refused`, `test_lockout_over_network`, `test_logout_invalidates_token` |
+| US-6 Secure internet services | FR-18, FR-19, FR-21, FR-22, FR-4, NFR-4 | `protocol.SecureChannel`, `server.SCSServer`, `client.Client`, `vault.Vault`, `block_cipher.EncryptionWorker` | `test_wire_never_contains_plaintext`, `test_changed_server_key_triggers_pinning_error`, `test_replayed_and_tampered_frames_rejected`, `test_reflected_frame_rejected`, `test_server_stores_only_ciphertext_and_hashes`, `test_batch_encrypt_10_files_4_workers_and_decrypt`, `test_wrong_password_fails` (vault), `test_encryption_worker_many_items_several_threads` |
+
+Functional requirement IDs (FR-x) and non-functional ones (NFR-x) are defined in `docs/requirements.md`.
+
+---
+
+## 4. Public API
+
+### `scs.block_cipher`
+| Signature | Description |
+|---|---|
+| `generate_key(bits: int = 256) -> bytes` | Random AES key (128/192/256 bits). |
+| `encrypt(plaintext: bytes, key: bytes, aad: bytes = b"") -> dict` | AES-GCM with a fresh 12-byte nonce → `{nonce, ciphertext, tag}`. |
+| `decrypt(blob: dict, key: bytes, aad: bytes = b"") -> bytes` | Verify the tag and decrypt; `IntegrityError` on failure. |
+| `encrypt_file(path, key, out_path=None) -> Path` | Write the `SCS1` file (`magic|nonce|tag|ct`). |
+| `decrypt_file(path, key, out_path=None, overwrite=False) -> Path` | Decrypt an `SCS1` file; never overwrites by default. |
+| `class EncryptionWorker(threading.Thread)(plaintext_queue, ciphertext_queue, key=None)` | Fixed skeleton worker: items `(id, data[, key[, aad]])` → `WorkResult`. |
+| `class WorkResult(NamedTuple)` | `(item_id, nonce, ciphertext, tag, error)`. |
+
+### `scs.aes_from_scratch`
+| Signature | Description |
+|---|---|
+| `aes128_encrypt_block(block16: bytes, key16: bytes) -> bytes` | Educational AES-128 single-block encryption. |
+| `key_expansion(key16) -> list[list[int]]` | 44-word key schedule. |
+| `sub_bytes`, `shift_rows`, `mix_columns`, `add_round_key` | Individual round steps on the 4×4 state. |
+
+### `scs.public_key`
+| Signature | Description |
+|---|---|
+| `generate_keypair(bits: int = 2048) -> (RSAPrivateKey, RSAPublicKey)` | New RSA key pair (≥ 2048 bits). |
+| `wrap_key(aes_key, public_key) -> bytes` / `unwrap_key(wrapped, private_key) -> bytes` | RSA-OAEP-SHA256. |
+| `sign(data, private_key) -> bytes` / `verify(data, signature, public_key) -> bool` | RSA-PSS-SHA256. |
+| `hybrid_encrypt(plaintext, public_key, aad=b"") -> dict` / `hybrid_decrypt(blob, private_key, aad=b"") -> bytes` | RSA-wrapped AES-256-GCM. |
+| `fingerprint(public_key) -> str` | SHA-256 of DER, first 16 bytes as `AB:CD:...`. |
+| `RSAPublicKey.to_pem() / from_pem(pem) / to_der()` | Public key wrapper (refuses private key material). |
+| `RSAPrivateKey.to_pem(password) / from_pem(pem, password) / public_key()` | Private key wrapper, always exported encrypted. |
+
+### `scs.hashing`
+| Signature | Description |
+|---|---|
+| `sha256_bytes(data) -> str` / `sha256_file(path) -> str` | Hex SHA-256 (file read in 64 KB chunks). |
+| `hmac_sha256(key, data) -> bytes` / `verify_hmac(key, data, tag) -> bool` | HMAC with constant-time verification. |
+| `digests_equal(a, b) -> bool` | Constant-time digest comparison. |
+| `md5_insecure(data) -> str` | MD5, for comparison only (broken). |
+
+### `scs.key_management`
+| Signature | Description |
+|---|---|
+| `KeyStore(base_dir, username)` | Key directory `<base_dir>/<username>/`. |
+| `create(password, bits=2048) -> str` | Generate and store a key pair; returns its fingerprint. |
+| `load_private(password) -> RSAPrivateKey` | `AuthenticationError` on a wrong password. |
+| `public_key()`, `public_pem()`, `fingerprint()`, `exists()` | Own public key information. |
+| `rotate(password) -> str` | New pair; old pair archived as `*.revoked.pem`. |
+| `check_trust(user, key) -> "new"/"trusted"`, `retrust(user, key)`, `trusted_keys()`, `trusted_fingerprint(user)` | TOFU trust store. |
+
+### `scs.auth`
+| Signature | Description |
+|---|---|
+| `UserStore(path, max_attempts=5, lockout_seconds=60, clock=time.time)` | JSON user database. |
+| `register(username, password, public_key_pem)` | Validate and store a new account. |
+| `verify(username, password)` | Check a password; `AuthenticationError` / `AccountLockedError`. |
+| `get_public_key(u)`, `set_public_key(u, pem, rotation=None)`, `get_rotation(u)`, `list_users()`, `exists(u)` | Public key directory. |
+| `SessionManager(ttl=1800, clock=time.time)`: `create(u) -> token`, `validate(token) -> u`, `revoke(token)` | Expiring session tokens. |
+| `check_password_policy(pw)`, `hash_password(pw, salt, params)` | Helpers. |
+
+### `scs.protocol`
+| Signature | Description |
+|---|---|
+| `send_frame(sock, obj)` / `recv_frame(sock) -> dict` | 4-byte big-endian length + JSON, 16 MB maximum. |
+| `client_handshake(sock, pin_path) -> SecureChannel` / `server_handshake(sock, server_private) -> SecureChannel` | RSA-OAEP key exchange, pinning, key confirmation. |
+| `SecureChannel.send(obj)` / `.recv() -> dict` | AES-GCM frames with sequence-number AAD. |
+| `build_envelope(sender, recipient, body, sender_private, recipient_public) -> dict` | Encrypted and signed E2E envelope. |
+| `open_envelope(env, recipient, recipient_private(s), sender_public(s), seen_ids, max_age=300) -> OpenedMessage` | Signature → unwrap → GCM → SHA-256 → replay/freshness checks. |
+| `rotation_statement(user, old_pem, new_pem) -> bytes` | Canonical bytes signed during key rotation. |
+
+### `scs.server`
+| Signature | Description |
+|---|---|
+| `SCSServer(host, port, data_dir, passphrase=None, session_ttl=1800, lockout_seconds=60, idle_timeout=300)` | Threaded relay server. |
+| `handle_command(req, peer) -> dict` | Dispatch one command. |
+| `start_in_thread(**kwargs) -> (SCSServer, Thread)` | Background server (tests, demo). |
+
+### `scs.client`
+| Signature | Description |
+|---|---|
+| `Client(host, port, username, data_dir="data")` | One user's client. |
+| `register(password) -> str`, `login(password) -> str`, `logout()` | Account operations. |
+| `send_message(to, text) -> str` | Send an E2E envelope; returns the msg_id. |
+| `fetch_messages(max_age=300) -> list[ReceivedMessage]` | Open the inbox with a verification report per message. |
+| `rotate_keys(password) -> str` | Rotate and publish the dual-signed proof. |
+| `contact_fingerprint(user) -> dict`, `retrust_contact(user)`, `list_users()` | Contacts. |
+
+### `scs.vault`
+| Signature | Description |
+|---|---|
+| `Vault(directory, keystore)` | Vault owned by a KeyStore. |
+| `encrypt_files(paths, workers=4) -> list[VaultResult]` | Parallel encryption with EncryptionWorker threads. |
+| `decrypt_file(path, password, out_dir=None) -> VaultResult` / `decrypt_all(password, out_dir=None)` | Decrypt and report SHA-256. |
+
+### `scs.cli`
+`python -m scs.cli server [--host --port --data]` · `python -m scs.cli client --user NAME [--host --port --data]`
+
+---
+
+## 5. Test summary (real run)
+
+Command: `pytest --cov=scs --cov-report=term-missing --junitxml=docs/test_results.xml`.
+Full output: `docs/test_results.txt`. JUnit XML: `docs/test_results.xml`.
+
+| Test file | Tests | Result |
+|---|---|---|
+| `tests/test_aes_from_scratch.py` | 6 | 6 passed |
+| `tests/test_auth.py` | 29 | 29 passed |
+| `tests/test_block_cipher.py` | 18 | 18 passed |
+| `tests/test_hashing.py` | 8 | 8 passed |
+| `tests/test_integration.py` | 19 | 19 passed |
+| `tests/test_isolation.py` | 2 | 2 passed |
+| `tests/test_key_management.py` | 9 | 9 passed |
+| `tests/test_protocol.py` | 23 | 23 passed |
+| `tests/test_public_key.py` | 14 | 14 passed |
+| `tests/test_vault.py` | 5 | 5 passed |
+| **Total** | **133** | **133 passed, 0 failed** (≈ 58 s) |
+
+| Module | Statements | Missed | Coverage |
+|---|---|---|---|
+| `scs/__init__.py` | 1 | 0 | 100 % |
+| `scs/aes_from_scratch.py` | 71 | 0 | 100 % |
+| `scs/auth.py` | 145 | 0 | 100 % |
+| `scs/block_cipher.py` | 91 | 0 | 100 % |
+| `scs/client.py` | 192 | 16 | 92 % |
+| `scs/exceptions.py` | 11 | 0 | 100 % |
+| `scs/hashing.py` | 25 | 0 | 100 % |
+| `scs/key_management.py` | 85 | 0 | 100 % |
+| `scs/protocol.py` | 186 | 13 | 93 % |
+| `scs/public_key.py` | 83 | 1 | 99 % |
+| `scs/server.py` | 150 | 11 | 93 % |
+| `scs/vault.py` | 114 | 4 | 96 % |
+| **Total** | **1154** | **45** | **96 %** |
+
+`scs/cli.py` is excluded from coverage (`pyproject.toml`) because it is interactive. It was tested
+manually with a scripted run covering every menu option. Most of the remaining missed lines are
+defensive error branches (socket errors, malformed frames from a misbehaving peer).
+
+---
+
+## 6. Benchmark (`scripts/benchmark.py`)
+
+Machine: Intel64 Family 6 Model 186 (13th-gen Core class) · Windows 11 · Python 3.12.3 ·
+pycryptodome 4.7.0. Best of 3–5 runs, encryption only.
+
+| Data size | AES-256-GCM encrypt | RSA-2048-OAEP encrypt (190-byte chunks) | SHA-256 | Hybrid RSA+AES encrypt |
+|---|---|---|---|---|
+| 1 KB | 0.035 ms | 0.4 ms (6 RSA ops) | 0.004 ms | 0.101 ms |
+| 1 MB | 0.432 ms | 364.9 ms (5519 RSA ops) | 0.502 ms | 0.525 ms |
+| 10 MB | 3.853 ms | 3752.6 ms (55189 RSA ops) | 5.002 ms | 4.192 ms |
+
+| Single RSA-2048 operation | Time |
+|---|---|
+| OAEP unwrap (private key) | 0.59 ms |
+| PSS sign 1 KB (private key) | 0.58 ms |
+| Key pair generation | 36 ms (varies a lot between runs, since it depends on prime search) |
+
+**Interpretation:** AES-GCM runs at about 2.7 GB/s (AES-NI). RSA alone would take about 3.7 s for 10 MB
+and can only process 190 bytes per operation. Hybrid encryption costs one RSA operation plus AES,
+so it is only slightly slower than AES for large data. This is why SCS wraps a per-message AES key with RSA.
+
+---
+
+## 7. Security analysis
+
+### Threats and countermeasures
+
+| Threat | Mechanism that stops it | Evidence |
+|---|---|---|
+| **Eavesdropping** on the network | SecureChannel: AES-256-GCM frames under a per-connection key exchanged with RSA-OAEP. Messages are also E2E encrypted for the recipient. | `test_wire_never_contains_plaintext`, demo step 5 |
+| **Tampering** with traffic or stored messages | GCM tags on frames and envelopes, the RSA-PSS signature over every envelope field, and the SHA-256 body digest | `test_tampered_frame_rejected`, `test_envelope_tampering_detected[*]`, `test_message_tampered_in_server_inbox_is_rejected`, demo step 7 |
+| **Replay** | Frame sequence numbers + direction in the AAD; envelope `msg_id` persisted in `seen_ids.json`; 5-minute freshness window | `test_replayed_and_tampered_frames_rejected`, `test_reflected_frame_rejected`, `test_replayed_envelope_is_rejected_even_after_restart`, `test_stale_and_future_messages_rejected`, demo step 8 |
+| **Man-in-the-middle** | Server key pinned on first use (`KeyPinningError`) plus key confirmation. Contact keys checked with TOFU; rotation accepted only with a dual-signed proof | `test_pinning_detects_different_server_key`, `test_changed_server_key_triggers_pinning_error`, `test_unvouched_key_change_is_refused`, `test_forged_rotation_proof_is_rejected`, demo step 9 |
+| **Online password guessing** | Lockout after 5 failures for 60 s; identical errors and timing for unknown users; password policy | `test_lockout_after_5_failures_and_unlock`, `test_lockout_over_network`, demo step 4 |
+| **Stolen server database** | Only salted scrypt hashes (memory-hard) and E2E ciphertext are stored. The server key file is encrypted. No private user keys on the server. | `test_password_not_stored_in_clear`, `test_server_stores_only_ciphertext_and_hashes` |
+| **Stolen laptop** | Private key encrypted (PKCS#8 + scrypt + AES-256); vault files encrypted with RSA-wrapped AES-256-GCM keys; tokens only in memory | `test_private_key_file_is_not_plaintext_pem`, `test_wrong_password_cannot_load`, vault `test_wrong_password_fails` |
+| Sender spoofing by a logged-in user | Server checks `envelope.from` against the token's user; recipient checks the PSS signature | `test_cannot_send_as_someone_else`, `test_wrong_sender_key_fails_signature` |
+| Session hijacking / missing auth | 256-bit random tokens, 30-minute TTL, logout, token required for every command except register/login | `test_requests_without_valid_token_refused`, `test_session_token_valid_and_expires`, `test_logout_invalidates_token` |
+| Resource exhaustion | 16 MB frame limit, 1 MB envelope limit, 1000-message inbox limit, 300 s idle timeout, scrypt outside the global lock | `test_oversized_and_malformed_frames_rejected`, `test_oversized_envelope_refused`, `test_idle_connection_is_dropped` |
+
+### Honest limitations
+
+- **TOFU instead of a certificate authority.** The first contact with a user or server is trusted blindly. An attacker present during that first connection could substitute keys. Mitigation: compare fingerprints out of band (CLI menu 5).
+- **No forward secrecy.** Session keys are wrapped with the server's long-term RSA key, and message keys with the recipient's long-term key. If a private key and recorded traffic are both stolen later, old traffic can be decrypted. Ephemeral (EC)DH as in TLS 1.3 or the Signal double ratchet would fix this.
+- **Single server**, at-most-once delivery (fetch deletes before the client confirms), JSON files instead of a database, and no horizontal scaling.
+- **CLI only**, with no GUI. Passwords are typed with `getpass`.
+- Lockout reveals that an account exists after 5 attempts. Usernames are visible to logged-in users.
+- Metadata (who talks to whom, and when) is visible to the server.
+- `trusted_keys.json` and `seen_ids.json` are not integrity-protected against local malware.
+- Files are processed fully in memory (fine for tens of MB). There is no streaming encryption.
+- The educational AES-128 is not constant-time and is never used for real data.
+
+### Future work
+
+Ephemeral ECDH (X25519) for forward secrecy and Ed25519 signatures; a small CA or a key transparency
+log instead of TOFU; acknowledged delivery and offline queues in SQLite; streaming chunked AEAD
+for large files; pruning of seen message IDs; multi-device support; a GUI or web client; replacing the
+pycryptodome internals with the hand-written AES (already isolated in three modules).
+
+---
+
+## 8. Skeleton bugs and fixes (summary of `docs/reviews/skeleton-review.md`)
+
+The original `legacy/skeleton_original.py` crashed on the second item with
+`TypeError: encrypt() can only be called after initialization or an update()`, and its single output
+could not be decrypted.
+
+| # | Bug | Fix |
+|---|---|---|
+| 1 | One EAX cipher object reused for all items: nonce reuse (pycryptodome refuses it) | New cipher object + random nonce per item (`block_cipher.encrypt`) |
+| 2 | Nonce never output | Output `WorkResult(item_id, nonce, ciphertext, tag, error)` |
+| 3 | Random key private to each thread: nothing decryptable | Key passed in by the caller or per item (the vault uses one RSA-wrapped key per file) |
+| 4 | `queue` not imported; no error handling, so one bad item silently kills the thread | Import added; try/except produces an error result per item |
+| 5 | EAX, inconsistent with the suite; results not tied to inputs | AES-GCM via the shared helper; `item_id` and optional AAD |
+
+The class name, `threading.Thread` subclassing, two-queue design and `None` sentinel are unchanged.
+Fixed in commit `18c3cb7`, tested by `test_encryption_worker_*`, and used by `Vault.encrypt_files`.
+
+---
+
+## 9. Git history and tags
+
+See the end of this document (appended after the final merge so that it is complete).
+
+---
+
+## 10. Code reviews
+
+- [Phase 1 review — design](reviews/phase-1-review.md)
+- [Phase 2 review — crypto modules](reviews/phase-2-review.md)
+- [Skeleton review — EncryptionWorker](reviews/skeleton-review.md)
+- [Phase 3 review — key management & authentication](reviews/phase-3-review.md)
+- [Phase 4 review — integration & testing](reviews/phase-4-review.md)
+
+Other artifacts: `docs/architecture.md`, `docs/requirements.md`, `docs/diagrams/*.mmd`,
+`docs/demo_output.txt`, `docs/test_results.txt`, `docs/test_results.xml`, `docs/benchmark_results.md`.
