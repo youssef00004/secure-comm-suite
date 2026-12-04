@@ -89,9 +89,17 @@ class KeyStore:
         """
         self.load_private(password)  # proves the caller knows the password before anything changes
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        os.replace(self.private_path, self.dir / f"private.{stamp}.revoked.pem")
-        os.replace(self.public_path, self.dir / f"public.{stamp}.revoked.pem")
-        self._write_pair(password, bits)
+        old_private = self.dir / f"private.{stamp}.revoked.pem"
+        old_public = self.dir / f"public.{stamp}.revoked.pem"
+        os.replace(self.private_path, old_private)
+        os.replace(self.public_path, old_public)
+        try:
+            self._write_pair(password, bits)
+        except BaseException:
+            # never leave the user without a key: put the old pair back
+            os.replace(old_private, self.private_path)
+            os.replace(old_public, self.public_path)
+            raise
         return self.fingerprint()
 
     def revoked_keys(self) -> list[Path]:

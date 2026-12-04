@@ -66,6 +66,20 @@ def test_rotation_requires_password(ks: KeyStore) -> None:
     assert ks.fingerprint() == fp and ks.revoked_keys() == []
 
 
+def test_failed_rotation_restores_old_key(ks: KeyStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    fp = ks.fingerprint()
+
+    def boom(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pk, "generate_keypair", boom)
+    with pytest.raises(OSError):
+        ks.rotate(PW)
+    assert ks.fingerprint() == fp
+    assert ks.load_private(PW).public_key() == ks.public_key()
+    assert ks.revoked_keys() == []
+
+
 def test_tofu_detects_changed_key(ks: KeyStore, rsa_pair, rsa_pair2) -> None:
     bob1, bob2 = rsa_pair[1], rsa_pair2[1]
     assert ks.check_trust("bob", bob1) == "new"
