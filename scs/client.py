@@ -90,6 +90,7 @@ class Client:
         self.timeout = timeout
         self.token: str | None = None
         self._private: pk.RSAPrivateKey | None = None
+        self._old_privates: list[pk.RSAPrivateKey] = []
         self._channel: protocol.SecureChannel | None = None
 
     # ------------------------------------------------------------------ transport
@@ -150,6 +151,14 @@ class Client:
         if not self.keystore.exists():
             raise AuthenticationError("no local key pair for this user on this machine")
         self._private = self.keystore.load_private(password)
+        # revoked keys stay loaded so messages encrypted before a rotation can still be read
+        self._old_privates = []
+        for path in reversed(self.keystore.revoked_keys()):
+            if path.name.startswith("private."):
+                try:
+                    self._old_privates.append(pk.RSAPrivateKey.from_pem(path.read_bytes(), password))
+                except AuthenticationError:
+                    pass  # archived under a different password: skip
         self.token = resp["token"]
         return self.token
 
@@ -167,30 +176,41 @@ class Client:
         return self.request("list_users")["users"]
 
     # ------------------------------------------------------------------ keys
-    def _contact_key(self, username: str) -> tuple[pk.RSAPublicKey, str]:
+    @staticmethod
+    def _verified_rotation(username: str, new_pem: str, rotation: Any) -> pk.RSAPublicKey | None:
+        """Return the previous key if the rotation statement is signed by both old and new key."""
+        if not isinstance(rotation, dict):
+            return None
+        try:
+            old_pem = rotation["old_public_key"]
+            old_key, new_key = pk.RSAPublicKey.from_pem(old_pem), pk.RSAPublicKey.from_pem(new_pem)
+            statement = protocol.rotation_statement(username, old_pem, new_pem)
+            if (pk.verify(statement, protocol.b64d(rotation["signature_old"]), old_key)
+                    and pk.verify(statement, protocol.b64d(rotation["signature_new"]), new_key)):
+                return old_key
+        except (ValueError, TypeError, KeyError, IndexError, SCSError):
+            pass
+        return None
+
+    def _contact_keys(self, username: str) -> tuple[list[pk.RSAPublicKey], str]:
         """Fetch a contact's key from the server and apply TOFU.
 
-        If the key changed but the server also holds a rotation statement signed with the key we
-        trusted, the new key is accepted automatically ("rotated"); otherwise
-        :class:`UntrustedKeyError` is raised.
+        Returns ``(keys, status)``: ``keys[0]`` is the current key; a verified previous key follows it
+        so messages signed just before a rotation still verify. If the key changed and a rotation
+        statement signed by the key we trusted exists, the new key is accepted ("rotated");
+        otherwise :class:`UntrustedKeyError` is raised.
         """
         resp = self.request("get_public_key", username=username)
         key = pk.RSAPublicKey.from_pem(resp["public_key"])
+        old_key = self._verified_rotation(username, resp["public_key"], resp.get("rotation"))
+        extra = [old_key] if old_key is not None else []
         try:
-            return key, self.keystore.check_trust(username, key)
+            return [key, *extra], self.keystore.check_trust(username, key)
         except UntrustedKeyError:
-            rotation = resp.get("rotation") or {}
-            try:
-                old_key = pk.RSAPublicKey.from_pem(rotation.get("old_public_key", ""))
-                vouched = (pk.fingerprint(old_key) == self.keystore.trusted_fingerprint(username)
-                           and pk.verify(protocol.rotation_statement(username, resp["public_key"]),
-                                         protocol.b64d(rotation.get("signature", "")), old_key))
-            except (ValueError, TypeError, IndexError, SCSError):
-                vouched = False
-            if not vouched:
+            if old_key is None or pk.fingerprint(old_key) != self.keystore.trusted_fingerprint(username):
                 raise
             self.keystore.retrust(username, key)
-            return key, "rotated"
+            return [key, old_key], "rotated"
 
     def contact_fingerprint(self, username: str) -> dict[str, str | None]:
         """Return the server-provided fingerprint of ``username`` and the locally trusted one."""
@@ -205,23 +225,31 @@ class Client:
         return self.keystore.retrust(username, pk.RSAPublicKey.from_pem(resp["public_key"]))
 
     def rotate_keys(self, password: str) -> str:
-        """Generate a new key pair, publish it with a statement signed by the old key. Returns new fingerprint."""
-        old_private = self.keystore.load_private(password)
+        """Generate a new key pair and publish it with a statement signed by old AND new key.
+
+        The old private key stays usable (archived as ``*.revoked.pem``) to decrypt messages that
+        were already encrypted to it. Returns the new fingerprint.
+        """
         self._require_login()
+        old_private = self.keystore.load_private(password)
+        old_pem = self.keystore.public_pem()
         new_fp = self.keystore.rotate(password)
         new_pem = self.keystore.public_pem()
-        signature = pk.sign(protocol.rotation_statement(self.username, new_pem), old_private)
+        new_private = self.keystore.load_private(password)
+        statement = protocol.rotation_statement(self.username, old_pem, new_pem)
         self.request("update_public_key", password=password, public_key=new_pem,
-                     rotation={"signature": protocol.b64e(signature)})
-        self._private = self.keystore.load_private(password)
+                     rotation={"signature_old": protocol.b64e(pk.sign(statement, old_private)),
+                               "signature_new": protocol.b64e(pk.sign(statement, new_private))})
+        self._private = new_private
+        self._old_privates.insert(0, old_private)
         return new_fp
 
     # ------------------------------------------------------------------ messaging
     def send_message(self, to: str, text: str) -> str:
         """Encrypt ``text`` for ``to``, sign it, and hand it to the server. Returns the message id."""
         private = self._require_login()
-        recipient_key, _ = self._contact_key(to)
-        env = protocol.build_envelope(self.username, to, text, private, recipient_key)
+        recipient_keys, _ = self._contact_keys(to)
+        env = protocol.build_envelope(self.username, to, text, private, recipient_keys[0])
         self.request("send", envelope=env)
         return env["msg_id"]
 
@@ -235,9 +263,9 @@ class Client:
             base = {"msg_id": str(env.get("msg_id", "?")), "sender": sender,
                     "timestamp": str(env.get("timestamp", "?"))}
             try:
-                sender_key, note = self._contact_key(sender)
-                opened = protocol.open_envelope(env, self.username, private, sender_key, self.seen,
-                                                max_age=max_age)
+                sender_keys, note = self._contact_keys(sender)
+                opened = protocol.open_envelope(env, self.username, [private, *self._old_privates],
+                                                sender_keys, self.seen, max_age=max_age)
                 results.append(ReceivedMessage(**base, body=opened.body, report=opened.report,
                                                key_note={"new": "new contact key trusted (TOFU)",
                                                          "rotated": "contact key rotation verified"}.get(note)))

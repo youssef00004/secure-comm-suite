@@ -20,7 +20,7 @@ import json
 import socket
 import struct
 import uuid
-from collections.abc import MutableSet
+from collections.abc import MutableSet, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -224,8 +224,13 @@ class OpenedMessage:
     report: dict[str, bool] = field(default_factory=dict)
 
 
-def open_envelope(env: dict[str, Any], recipient: str, recipient_private: pk.RSAPrivateKey,
-                  sender_public: pk.RSAPublicKey, seen_ids: MutableSet[str],
+def _as_list(keys: Any) -> list[Any]:
+    return list(keys) if isinstance(keys, (list, tuple)) else [keys]
+
+
+def open_envelope(env: dict[str, Any], recipient: str,
+                  recipient_private: pk.RSAPrivateKey | Sequence[pk.RSAPrivateKey],
+                  sender_public: pk.RSAPublicKey | Sequence[pk.RSAPublicKey], seen_ids: MutableSet[str],
                   max_age: float = DEFAULT_MAX_AGE, now: datetime | None = None) -> OpenedMessage:
     """Verify and decrypt an envelope. Each failed check raises its own exception.
 
@@ -234,6 +239,9 @@ def open_envelope(env: dict[str, Any], recipient: str, recipient_private: pk.RSA
     (4) SHA-256 of the body → :class:`IntegrityError`; (5) ``msg_id`` not seen before and timestamp
     within ``max_age`` → :class:`ReplayError`. The signature is checked first so that nothing
     unauthenticated is ever processed further.
+
+    ``sender_public`` / ``recipient_private`` may be lists (current key first, then keys being
+    rotated out) so that messages in flight during a key rotation are still accepted.
     """
     missing = [k for k in (*ENVELOPE_FIELDS, "signature") if not isinstance(env.get(k), str)]
     if missing:
@@ -241,9 +249,19 @@ def open_envelope(env: dict[str, Any], recipient: str, recipient_private: pk.RSA
     if env["to"] != recipient:
         raise ProtocolError("envelope is not addressed to this user")
 
-    if not pk.verify(_signed_part(env), b64d(env["signature"]), sender_public):
+    signed, signature = _signed_part(env), b64d(env["signature"])
+    if not any(pk.verify(signed, signature, key) for key in _as_list(sender_public)):
         raise SignatureError(f"signature check failed: message not from '{env['from']}' or modified")
-    aes_key = pk.unwrap_key(b64d(env["wrapped_key"]), recipient_private)
+    wrapped = b64d(env["wrapped_key"])
+    aes_key: bytes | None = None
+    for private in _as_list(recipient_private):
+        try:
+            aes_key = pk.unwrap_key(wrapped, private)
+            break
+        except IntegrityError:
+            continue
+    if aes_key is None:
+        raise IntegrityError("RSA-OAEP unwrap failed: message not encrypted for any of my keys")
     blob = {k: b64d(env[k]) for k in ("nonce", "ciphertext", "tag")}
     try:
         payload = json.loads(block_cipher.decrypt(blob, aes_key, aad=envelope_aad(env)))
@@ -270,6 +288,13 @@ def open_envelope(env: dict[str, Any], recipient: str, recipient_private: pk.RSA
                          {"signature_ok": True, "integrity_ok": True, "fresh": True})
 
 
-def rotation_statement(username: str, new_public_pem: str) -> bytes:
-    """Bytes signed with the OLD key when rotating, so contacts can follow the change automatically."""
-    return canonical_json({"type": "key_rotation", "user": username, "new_public_key": new_public_pem})
+def rotation_statement(username: str, old_public_pem: str, new_public_pem: str) -> bytes:
+    """Statement signed by BOTH the old and the new key when a user rotates.
+
+    * The old key's signature lets contacts who trusted the old key follow the change (key continuity).
+    * The new key's signature proves the new key holder claims the old key, so messages still in
+      flight that were signed with the old key can be accepted by contacts trusting the new key.
+    A server cannot forge either half, so it cannot use this mechanism to inject its own key.
+    """
+    return canonical_json({"type": "key_rotation", "user": username,
+                           "old_public_key": old_public_pem, "new_public_key": new_public_pem})

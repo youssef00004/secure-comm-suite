@@ -172,9 +172,13 @@ class SCSServer(socketserver.ThreadingTCPServer):
     def _cmd_update_public_key(self, req: dict[str, Any], user: str) -> dict[str, Any]:
         self.users.verify(user, req.get("password"))  # re-authenticate for a sensitive change
         rotation = req.get("rotation")
-        if rotation is not None:
-            old_pem = self.users.get_public_key(user)
-            rotation = {"old_public_key": old_pem, "signature": str(rotation.get("signature", ""))}
+        if isinstance(rotation, dict):
+            # the old key comes from OUR records, never from the request; clients verify both signatures
+            rotation = {"old_public_key": self.users.get_public_key(user),
+                        "signature_old": str(rotation.get("signature_old", "")),
+                        "signature_new": str(rotation.get("signature_new", ""))}
+        else:
+            rotation = None
         self.users.set_public_key(user, req.get("public_key"), rotation)
         return {}
 

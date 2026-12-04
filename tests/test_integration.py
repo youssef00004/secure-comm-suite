@@ -229,6 +229,49 @@ def test_key_rotation_then_new_message_works(alice_bob, server: SCSServer) -> No
     assert alice.fetch_messages()[0].body == "got it"
 
 
+def test_messages_in_flight_during_rotation_are_accepted(alice_bob) -> None:
+    """Sender rotates before a first-contact recipient fetches; recipient rotates with mail pending."""
+    alice, bob = alice_bob
+    alice.send_message("bob", "signed with alice's old key")
+    bob.send_message("alice", "encrypted to alice's old key")
+    alice.rotate_keys(ALICE_PW)
+    (to_bob,) = bob.fetch_messages()
+    assert to_bob.ok and to_bob.body == "signed with alice's old key"
+    (to_alice,) = alice.fetch_messages()
+    assert to_alice.ok and to_alice.body == "encrypted to alice's old key"
+
+
+def test_old_keys_reloaded_after_restart(alice_bob, server: SCSServer, tmp_path: Path) -> None:
+    alice, bob = alice_bob
+    bob.send_message("alice", "pending before rotation")
+    alice.rotate_keys(ALICE_PW)
+    alice.close()
+    alice2 = make_client(server, tmp_path, "alice")
+    alice2.login(ALICE_PW)
+    assert alice2.fetch_messages()[0].body == "pending before rotation"
+    alice2.close()
+
+
+def test_forged_rotation_proof_is_rejected(alice_bob, server: SCSServer) -> None:
+    """A malicious server invents an 'old key' + proof to slip in forged messages: refused."""
+    from scs.protocol import build_envelope, rotation_statement, b64e as enc
+    alice, bob = alice_bob
+    alice.send_message("bob", "hello")
+    assert bob.fetch_messages()[0].ok
+    fake_priv, fake_pub = pk.generate_keypair()
+    real_pem = server.users.get_public_key("alice")
+    stmt = rotation_statement("alice", fake_pub.to_pem().decode(), real_pem)
+    server.users.set_public_key("alice", real_pem, {
+        "old_public_key": fake_pub.to_pem().decode(),
+        "signature_old": enc(pk.sign(stmt, fake_priv)),
+        "signature_new": enc(pk.sign(stmt, fake_priv))})  # cannot sign with alice's real key
+    forged = build_envelope("alice", "bob", "send me your password", fake_priv,
+                            bob.keystore.public_key())
+    server.inbox_path("bob").write_text(json.dumps([forged]))
+    (msg,) = bob.fetch_messages()
+    assert not msg.ok and msg.error_type == "SignatureError"
+
+
 def test_rotation_requires_correct_password(alice_bob) -> None:
     alice, _ = alice_bob
     with pytest.raises(AuthenticationError):
