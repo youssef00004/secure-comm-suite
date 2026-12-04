@@ -90,10 +90,12 @@ def encrypt_file(path: str | Path, key: bytes, out_path: str | Path | None = Non
     return dst
 
 
-def decrypt_file(path: str | Path, key: bytes, out_path: str | Path | None = None) -> Path:
+def decrypt_file(path: str | Path, key: bytes, out_path: str | Path | None = None,
+                 overwrite: bool = False) -> Path:
     """Decrypt an ``SCS1`` file; raise :class:`IntegrityError` on a bad header or failed tag check.
 
     Returns the output path (default: input path without ``.scs``, or with ``.dec`` appended).
+    An existing output file is never replaced unless ``overwrite=True`` (``FileExistsError``).
     """
     src = Path(path)
     raw = src.read_bytes()
@@ -109,6 +111,8 @@ def decrypt_file(path: str | Path, key: bytes, out_path: str | Path | None = Non
         dst = src.with_suffix("")
     else:
         dst = src.with_name(src.name + ".dec")
+    if dst.exists() and not overwrite:
+        raise FileExistsError(f"{dst} already exists; pass overwrite=True to replace it")
     dst.write_bytes(plaintext)
     return dst
 

@@ -86,6 +86,17 @@ def test_file_round_trip(tmp_path: Path, key: bytes) -> None:
     assert dec == src and dec.read_bytes() == data
 
 
+def test_decrypt_file_does_not_overwrite(tmp_path: Path, key: bytes) -> None:
+    src = tmp_path / "keep.txt"
+    src.write_bytes(b"original")
+    enc = bc.encrypt_file(src, key)
+    src.write_bytes(b"edited since")
+    with pytest.raises(FileExistsError):
+        bc.decrypt_file(enc, key)
+    assert src.read_bytes() == b"edited since"
+    assert bc.decrypt_file(enc, key, overwrite=True).read_bytes() == b"original"
+
+
 def test_file_explicit_paths_and_tamper(tmp_path: Path, key: bytes) -> None:
     src = tmp_path / "a.bin"
     src.write_bytes(b"abc")
