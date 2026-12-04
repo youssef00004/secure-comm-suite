@@ -456,3 +456,79 @@ See the end of this document (appended after the final merge so that it is compl
 
 Other artifacts: `docs/architecture.md`, `docs/requirements.md`, `docs/diagrams/*.mmd`,
 `docs/demo_output.txt`, `docs/test_results.txt`, `docs/test_results.xml`, `docs/benchmark_results.md`.
+
+---
+
+## Appendix — Git history (section 9)
+
+Output of `git log --oneline --graph --all`, taken right after the final merge. The commit that
+adds this appendix is tagged `v1.0`.
+
+```
+*   b68ed10 Merge branch 'phase-4-integration'
+|\  
+| * 4360623 docs: add HANDOFF document for report and presentations
+| * e0bbcf5 docs: save demo output and test results with coverage
+| * cd7b775 docs: add phase 4 code review
+| * bbbb19c docs: document key rotation proof in architecture
+| * 9a8040d docs: write README with setup, usage and feature table
+| * 70e5a1c fix: drop idle connections and cap envelope size on the server
+| * 8c491f6 feat: add benchmark script comparing AES-GCM, RSA-OAEP and SHA-256
+| * daa46c4 feat: add scripted end-to-end demo with attack scenarios
+| * d1795db fix: accept messages in flight across key rotation (dual-signed rotation proof, keep revoked keys)
+| * efe7e23 feat: add interactive CLI for server and client
+| * 2ba07cf test: add end-to-end integration tests (wire capture, tamper, replay, pinning, rotation)
+| * f238a98 feat: implement encrypted vault using EncryptionWorker thread pool
+| * 78056bb feat: implement client API with TOFU, rotation following and persistent replay cache
+| * 68770bc feat: implement threaded relay server with token-protected commands
+| * a67d0b5 feat: store signed key-rotation proofs in the user directory
+| * 7b2eb17 feat: implement framing, SecureChannel handshake and signed E2E envelopes
+|/  
+*   50a4b2a Merge branch 'phase-3-keys-auth'
+|\  
+| * cf5f114 docs: add phase 3 code review
+| * 52b396e fix: restore previous key pair if rotation fails midway
+| * 2839742 fix: validate credential types and run scrypt outside the user-store lock
+| * 01be864 test: cover registration rules, salted hashes, lockout and token expiry
+| * 0172b51 feat: implement UserStore (scrypt, policy, lockout) and SessionManager
+| * 666b4ba test: cover key storage, wrong password, rotation and TOFU
+| * a94c4dd feat: implement KeyStore with encrypted private keys, rotation and TOFU trust
+|/  
+*   f1c610d Merge branch 'phase-2-crypto-modules'
+|\  
+| * 2201a63 docs: add skeleton review and phase 2 code review
+| * fa8cd3d fix: never overwrite an existing file when decrypting
+| * 0a2705f fix: refuse private key material in RSAPublicKey.from_pem
+| * be0b80c chore: add pyproject with pytest and coverage configuration
+| * 9ce8a1b test: enforce crypto isolation rule
+| * cc6bd2c feat: implement RSA-2048 OAEP/PSS/hybrid public key module with key wrappers
+| * 852a539 feat: add educational from-scratch AES-128 verified against FIPS-197
+| * 4ea03dd test: cover AES-GCM tampering, nonce uniqueness, files and EncryptionWorker
+| * 18c3cb7 fix: rewrite skeleton EncryptionWorker (per-item nonce, output nonce, caller key, error results, GCM)
+| * 5020f71 feat: implement hashing module (SHA-256, HMAC, insecure MD5)
+| * 710d302 feat: add exception hierarchy
+|/  
+*   9157749 Merge branch 'phase-1-design'
+|\  
+| * 9ebdb12 docs: add phase 1 code review
+| * 251a0b6 fix: persist seen message IDs and make freshness window configurable
+| * f1e55b5 fix: add explicit key confirmation to handshake and define canonical JSON for signatures
+| * 8c11b78 fix: normalise line endings with .gitattributes for cross-platform checkouts
+| * abafff3 docs: add functional/non-functional requirements and user stories
+| * e3f7bbd docs: add architecture document with embedded diagrams
+| * ef5d6df docs: add Mermaid component, class and sequence diagrams
+| * 678ae49 feat: add package skeleton with module responsibilities
+|/  
+* e0fee55 chore: initial repository setup with provided skeleton code
+```
+
+Tags:
+
+| Tag | Meaning |
+|---|---|
+| `v0.1-phase1` | Phase 1: design and planning (`9157749`) |
+| `v0.2-phase2` | Phase 2: crypto modules (`f1c610d`) |
+| `v0.3-phase3` | Phase 3: key management and authentication (`50a4b2a`) |
+| `v1.0` | Release 1.0: all four phases complete (this commit) |
+
+Branches: `main`, `phase-1-design`, `phase-2-crypto-modules`, `phase-3-keys-auth`, `phase-4-integration`. Each was merged with `--no-ff`.
