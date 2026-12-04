@@ -78,6 +78,12 @@ signature, independent of dictionary order.
 
 {{send_receive.mmd}}
 
+**Replay and freshness.** Replay protection does not rely on the clock alone: every client keeps the
+IDs of messages it has opened in `data/clients/<user>/seen_ids.json`, so a replayed envelope is
+rejected even after the client restarts. The 5-minute freshness window (`max_age`, default 300 s) is
+a parameter of `open_envelope`, because a recipient who was offline for longer than the window would
+otherwise lose legitimate messages. The demo and the tests use the default.
+
 ## 8. Registration and login
 
 {{register_login.mmd}}
@@ -92,6 +98,7 @@ signature, independent of dictionary order.
 | `data/clients/<user>/private.pem` | user RSA key | PKCS#8 + scrypt + AES-256 |
 | `data/clients/<user>/trusted_keys.json` | contact fingerprints (TOFU) | integrity-relevant, not secret |
 | `data/clients/<user>/server_fingerprint.txt` | pinned server key | MITM defence |
+| `data/clients/<user>/seen_ids.json` | IDs of opened messages | replay defence across restarts |
 | `*.scs` vault files | `SCSV` header + RSA-wrapped per-file key + AES-GCM ciphertext | AES-256-GCM |
 
 ## 10. Concurrency
