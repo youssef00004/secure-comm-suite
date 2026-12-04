@@ -53,6 +53,11 @@ library, and any module may use `secrets` for randomness.
 
 ## 6. Handshake (data in transit)
 
+The server proves possession of the pinned private key by sending the first encrypted frame
+(`handshake_ok`): only the holder of the private key could have unwrapped the session key. The AAD
+of each frame contains the direction (`c2s`/`s2c`) as well as the sequence number so that a frame
+cannot be reflected back to its sender (both directions start counting at 0).
+
 {{handshake.mmd}}
 
 ## 7. Sending and receiving a message (end-to-end)
@@ -66,6 +71,10 @@ Envelope format:
   "signature": RSA-PSS(alice_priv, canonical JSON of all fields above) }
 payload = JSON {"body": "...", "sha256": sha256(body)}
 ```
+
+*Canonical JSON* means `json.dumps(fields, sort_keys=True, separators=(",", ":"))` over every field
+except `signature`, with bytes base64-encoded. Both sides must produce byte-identical input to the
+signature, independent of dictionary order.
 
 {{send_receive.mmd}}
 

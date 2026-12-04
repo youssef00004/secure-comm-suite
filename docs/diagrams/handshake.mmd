@@ -15,6 +15,7 @@ sequenceDiagram
     C->>S: key_exchange {RSA-OAEP(server_pub, K)}
     S->>S: K = RSA-OAEP-decrypt(server_priv)
     Note over C,S: every later frame = AES-GCM(K, nonce, AAD = direction|seq)
-    C->>S: frame seq=0 (c2s)
-    S->>C: frame seq=0 (s2c)
+    S->>C: frame seq=0 (s2c) {"type": "handshake_ok"}  (key confirmation)
+    C->>C: decrypt OK => server holds the pinned private key
+    C->>S: frame seq=0 (c2s) first command
     Note over C,S: receiver rejects repeated / out-of-order seq (ReplayError)

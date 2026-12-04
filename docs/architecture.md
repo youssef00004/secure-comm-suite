@@ -177,6 +177,11 @@ Source: `docs/diagrams/class.mmd`
 
 ## 6. Handshake (data in transit)
 
+The server proves possession of the pinned private key by sending the first encrypted frame
+(`handshake_ok`): only the holder of the private key could have unwrapped the session key. The AAD
+of each frame contains the direction (`c2s`/`s2c`) as well as the sequence number so that a frame
+cannot be reflected back to its sender (both directions start counting at 0).
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -195,8 +200,9 @@ sequenceDiagram
     C->>S: key_exchange {RSA-OAEP(server_pub, K)}
     S->>S: K = RSA-OAEP-decrypt(server_priv)
     Note over C,S: every later frame = AES-GCM(K, nonce, AAD = direction|seq)
-    C->>S: frame seq=0 (c2s)
-    S->>C: frame seq=0 (s2c)
+    S->>C: frame seq=0 (s2c) {"type": "handshake_ok"}  (key confirmation)
+    C->>C: decrypt OK => server holds the pinned private key
+    C->>S: frame seq=0 (c2s) first command
     Note over C,S: receiver rejects repeated / out-of-order seq (ReplayError)
 ```
 
@@ -213,6 +219,10 @@ Envelope format:
   "signature": RSA-PSS(alice_priv, canonical JSON of all fields above) }
 payload = JSON {"body": "...", "sha256": sha256(body)}
 ```
+
+*Canonical JSON* means `json.dumps(fields, sort_keys=True, separators=(",", ":"))` over every field
+except `signature`, with bytes base64-encoded. Both sides must produce byte-identical input to the
+signature, independent of dictionary order.
 
 ```mermaid
 sequenceDiagram
