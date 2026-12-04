@@ -131,6 +131,17 @@ def test_success_resets_counter(store: UserStore) -> None:
         assert not isinstance(exc.value, AccountLockedError)
 
 
+@pytest.mark.parametrize("password", [None, 12345678, b"Password123"])
+def test_non_string_credentials_rejected_cleanly(store: UserStore, pem: str, password) -> None:
+    # values arrive from network JSON: wrong types must not crash the server
+    with pytest.raises(AuthenticationError, match=INVALID_CREDENTIALS):
+        store.verify("alice", password)
+    with pytest.raises(AuthenticationError, match=INVALID_CREDENTIALS):
+        store.verify(None, password)  # type: ignore[arg-type]
+    with pytest.raises(RegistrationError):
+        store.register("bob", password, pem)
+
+
 def test_set_public_key(store: UserStore, rsa_pair2) -> None:
     new_pem = rsa_pair2[1].to_pem().decode()
     store.set_public_key("alice", new_pem)

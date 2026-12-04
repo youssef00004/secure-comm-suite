@@ -46,6 +46,8 @@ Clock = Callable[[], float]
 
 def check_password_policy(password: str) -> None:
     """Raise :class:`RegistrationError` unless the password has ≥ 8 chars, a letter and a digit."""
+    if not isinstance(password, str):
+        raise RegistrationError("password must be a string")
     if len(password) < 8:
         raise RegistrationError("password must be at least 8 characters long")
     if not any(c.isalpha() for c in password):
@@ -116,13 +118,20 @@ class UserStore:
         Raises :class:`AccountLockedError` while the account is locked and
         :class:`AuthenticationError` (same message for unknown user / wrong password) otherwise.
         """
+        if not isinstance(username, str) or not isinstance(password, str):
+            raise AuthenticationError(INVALID_CREDENTIALS)
+        with self._lock:
+            record = self._load().get(username)
+        if record is None:
+            hash_password(password, self._dummy_salt)  # equalise timing with a real check
+            raise AuthenticationError(INVALID_CREDENTIALS)
+        # The expensive scrypt runs OUTSIDE the store lock so one client hammering logins
+        # cannot serialise every other user's requests behind it.
+        computed = hash_password(password, bytes.fromhex(record["salt"]), record["scrypt"])
+
         with self._lock:
             users = self._load()
-            record = users.get(username)
-            if record is None:
-                hash_password(password, self._dummy_salt)  # equalise timing with a real check
-                raise AuthenticationError(INVALID_CREDENTIALS)
-
+            record = users[username]
             now = self._clock()
             if record["locked_until"] > now:
                 remaining = int(record["locked_until"] - now) + 1
@@ -131,7 +140,6 @@ class UserStore:
                 record["failed_attempts"] = 0  # lock expired: start a fresh window
                 record["locked_until"] = 0.0
 
-            computed = hash_password(password, bytes.fromhex(record["salt"]), record["scrypt"])
             if hmac.compare_digest(computed, bytes.fromhex(record["hash"])):
                 record["failed_attempts"] = 0
                 record["locked_until"] = 0.0
