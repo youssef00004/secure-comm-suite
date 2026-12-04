@@ -1,0 +1,4 @@
+# Keep LF in the repository so diagrams, test vectors and docs are byte-identical on every OS.
+* text=auto eol=lf
+*.zip binary
+*.png binary
