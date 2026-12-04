@@ -7,7 +7,7 @@ It also has an **encrypted file vault** that encrypts files in parallel with wor
 - AES-256-GCM, RSA-2048 (OAEP / PSS), SHA-256 / HMAC, scrypt
 - Password authentication with lockout and expiring session tokens
 - Key generation, encrypted private-key storage, fingerprints, TOFU trust, key rotation
-- 135 automated tests, 96 % coverage of `scs/` (excluding `cli.py`)
+- 133 automated tests, 96 % coverage of `scs/` (excluding `cli.py`)
 
 ## Requirements
 
