@@ -1,0 +1,13 @@
+Machine: Intel64 Family 6 Model 183 Stepping 1, GenuineIntel | Windows 11 | Python 3.13.2
+
+| Data size | AES-256-GCM encrypt | RSA-2048-OAEP encrypt (190-byte chunks) | SHA-256 | Hybrid RSA+AES encrypt |
+|---|---|---|---|---|
+| 1 KB | 0.033 ms | 0.3 ms (6 RSA ops) | 0.004 ms | 0.096 ms |
+| 1 MB | 0.415 ms | 336.1 ms (5519 RSA ops) | 0.461 ms | 0.480 ms |
+| 10 MB | 3.592 ms | 3406.8 ms (55189 RSA ops) | 4.142 ms | 3.587 ms |
+
+| Single RSA-2048 operation | Time |
+|---|---|
+| OAEP unwrap (private key) | 0.48 ms |
+| PSS sign 1 KB (private key) | 0.56 ms |
+| Key pair generation | 145 ms |

@@ -13,7 +13,7 @@ sequenceDiagram
     A->>S: send(envelope) [token]
     S->>S: append to inbox/bob.json (ciphertext only)
     B->>S: fetch [token]
-    S->>B: envelopes (inbox cleared)
+    S->>B: bounded envelopes (inbox retained)
     B->>S: get_public_key("alice")
     S->>B: alice public key PEM
     B->>B: TOFU check of alice fingerprint
@@ -21,5 +21,7 @@ sequenceDiagram
     B->>B: 2 unwrap K with bob_priv (OAEP)
     B->>B: 3 AES-GCM decrypt + tag check
     B->>B: 4 recompute SHA-256(body) and compare
-    B->>B: 5 msg_id not seen, timestamp within 5 min
+    B->>B: 5 msg_id not seen, timestamp within configured window
+    B->>S: ack(processed envelope digests, token)
+    S->>S: delete acknowledged envelopes
     B->>B: show body + report {signature_ok, integrity_ok, fresh}

@@ -1,3 +1,5 @@
+> **Historical baseline (4 December 2026):** This file documents the original implementation, Git log, and old results. For the revised implementation, use `POST_AUDIT.md`, `requirements.md` and `architecture.md`. Do not present the old 133-test / 96% result as a rerun of the repaired code.
+
 # HANDOFF — Secure Communication Suite
 
 This is the source document for the final Word report and the four phase presentations. Every

@@ -24,6 +24,9 @@ classDiagram
         +public_key() RSAPublicKey
         +fingerprint() str
         +rotate(password) str
+        +stage_rotation(password) dict
+        +finish_rotation(published_pem, password) str
+        +load_archived_privates(password) list
         +check_trust(user, key) str
         +retrust(user, key)
     }
@@ -32,6 +35,7 @@ classDiagram
         +register(username, password, public_key_pem)
         +verify(username, password)
         +get_public_key(username) str
+        +get_key_record(username) dict
         +set_public_key(username, pem)
         +list_users() list
     }
@@ -52,6 +56,7 @@ classDiagram
     class Client {
         +register(password)
         +login(password)
+        +logout()
         +send_message(to, text)
         +fetch_messages() list
         +rotate_keys(password)
@@ -64,7 +69,7 @@ classDiagram
     }
     class Vault {
         +encrypt_files(paths, workers) list
-        +decrypt_file(path, password) Path
+        +decrypt_file(path, password) VaultResult
     }
     RSAPrivateKey --> RSAPublicKey
     KeyStore --> RSAPrivateKey

@@ -7,7 +7,8 @@ It also has an **encrypted file vault** that encrypts files in parallel with wor
 - AES-256-GCM, RSA-2048 (OAEP / PSS), SHA-256 / HMAC, scrypt
 - Password authentication with lockout and expiring session tokens
 - Key generation, encrypted private-key storage, fingerprints, TOFU trust, key rotation
-- 133 automated tests, 96 % coverage of `scs/` (excluding `cli.py`)
+- Historical baseline: 133 passing tests and 96 % line coverage of `scs/` (excluding `cli.py`).
+- Revised code: regression tests added; regenerate the results before reporting updated counts.
 
 ## Requirements
 
@@ -29,7 +30,9 @@ python -m scs.cli server --port 6000 --host 0.0.0.0
 ```
 
 The server private key is encrypted with a passphrase from the `SCS_SERVER_PASSPHRASE` environment
-variable. If the variable is not set, a development default is used.
+variable. If the variable is not set, the CLI prompts for it without echoing. There is no automatic
+known default. Use the same passphrase for existing server keys; migrate any old development key
+carefully or use a fresh demo data directory.
 
 **Two clients**, each in its own terminal:
 
@@ -43,12 +46,15 @@ python -m scs.cli client --user bob
  1 Register            2 Login              3 Send message
  4 Inbox               5 Fingerprints       6 Hash a file
  7 Encrypt files to vault                  8 Decrypt vault file
- 9 Rotate my keys      0 Quit
+ 9 Rotate my keys      10 Logout            0 Quit
 ```
 
 Typical session: both users choose **1 Register**, then **2 Login**. Alice chooses **3 Send message**
 to bob. Bob chooses **4 Inbox** and sees the message with `signature_ok / integrity_ok / fresh`.
 Each client keeps its keys in `data/clients/<user>/` and its vault in `data/clients/<user>/vault/`.
+The default message age is seven days; override it with `--message-max-age SECONDS`. Inbox fetches
+are bounded; open Inbox again if more messages remain. Encrypted copies do not remove original
+plaintext. If a rotation is interrupted, log in again to reconcile the encrypted recovery journal.
 
 **Demo** (no input needed; starts its own server on a free port and uses a temporary directory):
 
@@ -103,4 +109,5 @@ enforces this.
 - `docs/HANDOFF.md`: full project summary for the report (phase questions, traceability, results)
 - `docs/architecture.md`: diagrams (Mermaid) and design · `docs/requirements.md`: FR / NFR / user stories
 - `docs/reviews/`: code review of every phase and of the skeleton
-- `docs/test_results.txt`, `docs/demo_output.txt`, `docs/benchmark_results.md`: real outputs
+- `docs/test_results.txt`, `docs/demo_output.txt`, `docs/benchmark_results.md`: historical baseline outputs; regenerate after validating this revision.
+- `docs/POST_AUDIT.md`: repair notes, local validation commands, limitations and evidence status.

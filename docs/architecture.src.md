@@ -49,7 +49,7 @@ library, and any module may use `secrets` for randomness.
 | Private key at rest | PKCS#8, scrypt + AES-256-CBC (pycryptodome `scryptAndAES256-CBC`) | `public_key.RSAPrivateKey.to_pem` |
 | Key identity | SHA-256 fingerprint of DER public key, TOFU trust store | `public_key.fingerprint`, `KeyStore` |
 | Transport security | RSA-OAEP handshake, pinned server key, AES-GCM frames, sequence-number AAD | `protocol.SecureChannel` |
-| Replay protection | message IDs + 5-minute freshness window; frame sequence numbers | `protocol.open_envelope`, `SecureChannel` |
+| Replay protection | message IDs + 7-day configurable freshness window; frame sequence numbers | `protocol.open_envelope`, `SecureChannel` |
 
 ## 6. Handshake (data in transit)
 
@@ -80,19 +80,11 @@ signature, independent of dictionary order.
 
 **Replay and freshness.** Replay protection does not rely on the clock alone: every client keeps the
 IDs of messages it has opened in `data/clients/<user>/seen_ids.json`, so a replayed envelope is
-rejected even after the client restarts. The 5-minute freshness window (`max_age`, default 300 s) is
-a parameter of `open_envelope`, because a recipient who was offline for longer than the window would
-otherwise lose legitimate messages. The demo and the tests use the default.
+rejected even after the client restarts. The default freshness window is seven days (`max_age`, default 604800 s), configurable from the CLI with `--message-max-age`. A future timestamp more than 60 seconds ahead or a timezone-less timestamp is refused. The server returns bounded batches (4 MiB of JSON before channel encryption) without removing them. The client acknowledges processed envelopes by SHA-256 of their canonical JSON; the server deletes only matching envelopes for that authenticated recipient. Interrupted fetches remain queued. A crash after replay-cache persistence but before presentation is still a limitation; this is not exactly-once delivery.
 
-**Key rotation.** When a user rotates, the client signs
-`{"type":"key_rotation","user","old_public_key","new_public_key"}` with **both** the old and the new
-private key and uploads it with the new public key (`update_public_key`, which also requires the
-password). The server copies `old_public_key` from its own records. A contact who trusted the old key
-verifies both signatures and moves its trust to the new key automatically. A contact who already
-trusts the new key also accepts messages that were signed with the old key just before the rotation.
-The rotating user keeps the archived private keys loaded, so messages that were already encrypted to
-the old key can still be read. A malicious server cannot produce the new-key signature, so it cannot
-use this path to slip in a key of its own (`test_forged_rotation_proof_is_rejected`).
+**Key rotation.** The client stages an encrypted journal containing both pairs, then submits a dual-signed rotation statement with the expected old public key. The server verifies both signatures and conditionally updates the directory. Only after a confirmed update does the client archive the old pair and install the new one. If the reply is lost or local installation is interrupted, the journal remains and the next login reconciles against the server's published key. Contacts verify a chain of up to 32 recent rotation statements from their trusted key; changes beyond that require manual re-trust. Old encrypted private keys remain available to decrypt pending messages and existing vault files. This assumes a single active client process per local account and does not provide secure revocation of compromised historical signing keys.
+
+The normal server requires an explicit passphrase (environment variable or CLI prompt). Vault encryption creates copies; plaintext originals and decrypted exports remain readable.
 
 ## 8. Registration and login
 
@@ -102,18 +94,19 @@ use this path to slip in a key of its own (`test_forged_rotation_proof_is_reject
 
 | Location | Content | Protection |
 |---|---|---|
-| `data/server/server_private.pem` | server RSA key | PKCS#8 encrypted with a server passphrase |
+| `data/server/server_private.pem` | server RSA key | PKCS#8 encrypted with a required server passphrase |
 | `data/server/users.json` | users, salts, scrypt hashes, public keys | no plaintext passwords |
-| `data/server/inbox/<user>.json` | pending envelopes | end-to-end ciphertext — server cannot read |
+| `data/server/inbox/<user>.json` | pending envelopes | encrypted message body; routing metadata readable |
 | `data/clients/<user>/private.pem` | user RSA key | PKCS#8 + scrypt + AES-256 |
 | `data/clients/<user>/trusted_keys.json` | contact fingerprints (TOFU) | integrity-relevant, not secret |
 | `data/clients/<user>/server_fingerprint.txt` | pinned server key | MITM defence |
 | `data/clients/<user>/seen_ids.json` | IDs of opened messages | replay defence across restarts |
+| `data/clients/<user>/pending_rotation.json` | encrypted old/new private PEMs and public keys | recovery journal, removed after reconciliation |
 | `*.scs` vault files | `SCSV` header + RSA-wrapped per-file key + AES-GCM ciphertext | AES-256-GCM |
 
 ## 10. Concurrency
 
 * `server.py` uses `socketserver.ThreadingTCPServer` — one thread per connection; a single
-  `threading.Lock` guards the user store and inbox files.
+  `threading.Lock` guards inbox files; the user store has its own `RLock`.
 * `vault.py` uses a pool of `EncryptionWorker` threads fed through a `queue.Queue`; a `None`
   sentinel per worker stops the pool.
