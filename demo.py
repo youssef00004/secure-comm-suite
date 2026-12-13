@@ -20,6 +20,7 @@ from scs.client import Client, ReceivedMessage
 from scs.exceptions import AccountLockedError, AuthenticationError, KeyPinningError
 from scs.protocol import b64d, b64e
 from scs.server import start_in_thread
+from secrets import token_urlsafe
 from scs.vault import Vault
 
 ALICE_PW = "Alice-Secret-2026"
@@ -52,7 +53,7 @@ def main() -> None:
     data = work / "data"
     try:
         heading("Start the server")
-        server, _ = start_in_thread(host="127.0.0.1", port=0, data_dir=data / "server")
+        server, _ = start_in_thread(host="127.0.0.1", port=0, data_dir=data / "server", passphrase=token_urlsafe(32))
         print(f"  listening on 127.0.0.1:{server.port}")
         print(f"  server RSA-2048 key fingerprint: {server.fingerprint}")
         print("  (private key stored encrypted: PKCS#8 + scrypt + AES-256)")
@@ -70,8 +71,7 @@ def main() -> None:
         heading("Login (scrypt check, session token issued)")
         alice.login(ALICE_PW)
         bob.login(BOB_PW)
-        print(f"  alice token: {alice.token[:12]}... (256-bit, expires in 30 min)")
-        print(f"  bob   token: {bob.token[:12]}...")
+        print("  alice and bob authenticated (256-bit session tokens, expire in 30 min)")
         print(f"  users on server: {alice.list_users()}")
 
         heading("Attacker guesses Bob's password -> account lockout")
@@ -130,7 +130,7 @@ def main() -> None:
             show(m)
 
         heading("Man-in-the-middle: a different server key is detected (key pinning)")
-        impostor, _ = start_in_thread(host="127.0.0.1", port=0, data_dir=work / "impostor")
+        impostor, _ = start_in_thread(host="127.0.0.1", port=0, data_dir=work / "impostor", passphrase=token_urlsafe(32))
         print(f"  impostor server fingerprint: {impostor.fingerprint}")
         try:
             Client("127.0.0.1", impostor.port, "alice", data).login(ALICE_PW)
