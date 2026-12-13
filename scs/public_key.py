@@ -39,6 +39,8 @@ class RSAPublicKey:
     def __init__(self, _key: RSA.RsaKey) -> None:
         if _key.has_private():
             _key = _key.publickey()
+        if _key.size_in_bits() < DEFAULT_BITS:
+            raise ValueError("RSA keys shorter than 2048 bits are not allowed")
         self._key = _key
 
     @property
@@ -80,6 +82,8 @@ class RSAPrivateKey:
     def __init__(self, _key: RSA.RsaKey) -> None:
         if not _key.has_private():
             raise ValueError("not a private key")
+        if _key.size_in_bits() < DEFAULT_BITS:
+            raise ValueError("RSA keys shorter than 2048 bits are not allowed")
         self._key = _key
 
     def public_key(self) -> RSAPublicKey:
