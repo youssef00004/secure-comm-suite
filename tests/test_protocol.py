@@ -219,8 +219,12 @@ def test_stale_and_future_messages_rejected(env_parties) -> None:
     old = protocol.build_envelope("alice", "bob", "old", a_priv, b_pub,
                                   now=datetime.now(timezone.utc) - timedelta(minutes=6))
     with pytest.raises(ReplayError, match="freshness"):
-        protocol.open_envelope(old, "bob", b_priv, a_pub, set())
-    assert protocol.open_envelope(old, "bob", b_priv, a_pub, set(), max_age=3600).body == "old"
+        protocol.open_envelope(old, "bob", b_priv, a_pub, set(), max_age=300)
+    assert protocol.open_envelope(old, "bob", b_priv, a_pub, set()).body == "old"
+    stale = protocol.build_envelope("alice", "bob", "stale", a_priv, b_pub,
+                                    now=datetime.now(timezone.utc) - timedelta(days=8))
+    with pytest.raises(ReplayError, match="freshness"):
+        protocol.open_envelope(stale, "bob", b_priv, a_pub, set())
     future = protocol.build_envelope("alice", "bob", "future", a_priv, b_pub,
                                      now=datetime.now(timezone.utc) + timedelta(minutes=5))
     with pytest.raises(ReplayError):
