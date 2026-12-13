@@ -71,7 +71,8 @@ def test_hybrid_tamper_and_wrong_key(rsa_pair, rsa_pair2) -> None:
     blob = pk.hybrid_encrypt(b"secret", rsa_pair[1])
     with pytest.raises(IntegrityError):
         pk.hybrid_decrypt(blob, rsa_pair2[0])
-    blob["ciphertext"] = b"\x00" + blob["ciphertext"][1:]
+    ciphertext = blob["ciphertext"]
+    blob["ciphertext"] = bytes([ciphertext[0] ^ 1]) + ciphertext[1:]
     with pytest.raises(IntegrityError):
         pk.hybrid_decrypt(blob, rsa_pair[0])
 

@@ -169,6 +169,12 @@ def test_envelope_round_trip(env_parties) -> None:
         protocol.open_envelope(env, "bob", b_priv, a_pub, seen)
 
 
+def _flip_bit(encoded: str) -> str:
+    data = bytearray(protocol.b64d(encoded))
+    data[0] ^= 1
+    return protocol.b64e(bytes(data))
+
+
 @pytest.mark.parametrize("field", ["ciphertext", "tag", "nonce", "wrapped_key", "to", "timestamp", "from"])
 def test_envelope_tampering_detected(env_parties, field: str) -> None:
     a_priv, a_pub, b_priv, b_pub = env_parties
@@ -176,7 +182,7 @@ def test_envelope_tampering_detected(env_parties, field: str) -> None:
     env[field] = ("bob2" if field == "to" else
                   "mallory" if field == "from" else
                   "2020-01-01T00:00:00+00:00" if field == "timestamp" else
-                  protocol.b64e(b"\x01" + protocol.b64d(env[field])[1:]))
+                  _flip_bit(env[field]))
     with pytest.raises((SignatureError, ProtocolError)):
         protocol.open_envelope(env, "bob", b_priv, a_pub, set())
 
@@ -192,7 +198,7 @@ def test_resigned_tampered_payload_fails_integrity(env_parties) -> None:
     """Attacker who can sign (e.g. compromised sender key) but changes ciphertext: GCM catches it."""
     a_priv, a_pub, b_priv, b_pub = env_parties
     env = protocol.build_envelope("alice", "bob", "hi", a_priv, b_pub)
-    env["ciphertext"] = protocol.b64e(b"\x00" + protocol.b64d(env["ciphertext"])[1:])
+    env["ciphertext"] = _flip_bit(env["ciphertext"])
     env["signature"] = protocol.b64e(protocol.pk.sign(protocol._signed_part(env), a_priv))
     with pytest.raises(IntegrityError) as exc:
         protocol.open_envelope(env, "bob", b_priv, a_pub, set())
