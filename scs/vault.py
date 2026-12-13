@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import block_cipher, hashing, public_key as pk
-from .exceptions import IntegrityError
+from .exceptions import IntegrityError, ProtocolError
 from .key_management import KeyStore
 
 MAGIC = b"SCSV"
@@ -98,6 +98,8 @@ class Vault:
         Returns one :class:`VaultResult` per input, in input order (with the SHA-256 of the original).
         Unreadable files produce an error result; the other files are still encrypted.
         """
+        if self.keystore.pending_path.exists():
+            raise ProtocolError("pending key rotation; log in again before encrypting files")
         self.dir.mkdir(parents=True, exist_ok=True)
         owner_key = self.keystore.public_key()
         in_q: queue.Queue = queue.Queue()
@@ -136,7 +138,8 @@ class Vault:
         return [results[i] for i in range(len(paths))]
 
     def decrypt_file(self, path: str | Path, password: str, out_dir: str | Path | None = None,
-                     private_key: pk.RSAPrivateKey | None = None) -> VaultResult:
+                     private_key: pk.RSAPrivateKey | None = None,
+                     *, archived_keys: list[pk.RSAPrivateKey] | None = None) -> VaultResult:
         """Decrypt one vault file into ``out_dir`` (default ``<vault>/decrypted``).
 
         Raises :class:`AuthenticationError` for a wrong password and :class:`IntegrityError` if the file
@@ -145,7 +148,20 @@ class Vault:
         src = Path(path)
         private = private_key or self.keystore.load_private(password)
         header, wrapped, name, blob = _parse(src.read_bytes())
-        file_key = pk.unwrap_key(wrapped, private)
+        try:
+            file_key = pk.unwrap_key(wrapped, private)
+        except IntegrityError:
+            for archived in (self.keystore.load_archived_privates(password)
+                             if archived_keys is None else archived_keys):
+                try:
+                    file_key = pk.unwrap_key(wrapped, archived)
+                    break
+                except IntegrityError:
+                    continue
+            else:
+                raise IntegrityError("file key cannot be unwrapped by current or archived keys")
+        if len(file_key) != 32:
+            raise IntegrityError("invalid vault AES-256 key")
         data = block_cipher.decrypt(blob, file_key, aad=header)
         target_dir = Path(out_dir) if out_dir else self.dir / "decrypted"
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -158,10 +174,11 @@ class Vault:
     def decrypt_all(self, password: str, out_dir: str | Path | None = None) -> list[VaultResult]:
         """Decrypt every ``.scs`` file in the vault (password checked once)."""
         private = self.keystore.load_private(password)
+        archived = self.keystore.load_archived_privates(password)
         out: list[VaultResult] = []
         for f in self.list_files():
             try:
-                out.append(self.decrypt_file(f, password, out_dir, private_key=private))
+                out.append(self.decrypt_file(f, password, out_dir, private_key=private, archived_keys=archived))
             except (IntegrityError, OSError) as exc:
                 out.append(VaultResult(f, None, None, f"{type(exc).__name__}: {exc}"))
         return out
