@@ -8,7 +8,7 @@
 | FR-2 | Detect any modification of ciphertext, tag, nonce or associated data and raise `IntegrityError`. | `block_cipher` |
 | FR-3 | Encrypt/decrypt files using the `SCS1` file format (magic, nonce, tag, ciphertext). | `block_cipher` |
 | FR-4 | Encrypt many items in parallel with the (fixed) `EncryptionWorker` thread; per-item failures are reported, not swallowed. | `block_cipher`, `vault` |
-| FR-5 | Provide an educational from-scratch AES-128 block encryption that matches FIPS-197. | `aes_from_scratch` |
+| FR-5 | Provide an educational from-scratch AES-128 block encryption and decryption that matches FIPS-197. | `aes_from_scratch` |
 | FR-6 | Generate RSA-2048 key pairs; wrap/unwrap AES keys with RSA-OAEP (SHA-256). | `public_key` |
 | FR-7 | Sign and verify data with RSA-PSS (SHA-256). | `public_key` |
 | FR-8 | Hybrid-encrypt arbitrary data for an RSA public key. | `public_key` |
@@ -28,6 +28,9 @@
 | FR-22 | Encrypt files into a vault: per-file AES key wrapped with the owner's RSA public key; decrypt with the owner's password using current or archived private keys; show matching SHA-256 hashes; keep original plaintext copies. | `vault` |
 | FR-23 | CLI menu exposing all of the above; passwords read with `getpass`. | `cli` |
 | FR-24 | Scripted, non-interactive demo of the full scenario including attacks. | `demo.py` |
+| FR-25 | Provide an educational from-scratch SHA-256 that matches the NIST example vectors and `hashlib`. | `sha256_from_scratch` |
+| FR-26 | Provide educational from-scratch textbook RSA: Miller-Rabin prime generation, key generation, CRT decryption, signing and verification. | `rsa_from_scratch` |
+| FR-27 | Demonstrate attacks (impersonation, key substitution, eavesdropping, frame tampering/replay/reflection, vault tampering, password guessing, offline cracking, token guessing, nonce reuse, RSA malleability) and show that each is blocked. | `scripts/attacks_demo.py` |
 
 ## 2. Non-functional requirements
 
@@ -41,8 +44,8 @@
 | NFR-6 | Performance | Encrypting a 10 MB file with AES-GCM takes well under 1 s on a laptop; the vault encrypts files in parallel. |
 | NFR-7 | Portability | Designed for Windows, macOS and Linux with Python 3.10+; the original test evidence is from Windows. |
 | NFR-8 | Usability | Short, clear success/failure lines in the CLI; fingerprints displayed in a readable format. |
-| NFR-9 | Quality | Automated pytest suite, ≥ 85 % line coverage of `scs/` (excluding `cli.py`). |
-| NFR-10 | Process | Git with one branch per phase, `--no-ff` merges, tags and a written code review per phase. |
+| NFR-9 | Quality | Automated pytest suite including scripted CLI tests, ≥ 85 % line coverage of `scs/`. |
+| NFR-10 | Process | Git with one branch per phase, `--no-ff` merges, tags and a written code review per phase; later fixes on the `khm` revision branch. |
 
 ## 3. User stories and acceptance criteria
 
@@ -51,6 +54,7 @@
 - AC1: Encrypting the same plaintext twice gives different ciphertexts (fresh nonce).
 - AC2: Decryption with the right key returns the original plaintext; any modification raises `IntegrityError`.
 - AC3: Files can be encrypted and decrypted round-trip.
+- AC4: The from-scratch AES-128 encrypts and decrypts the FIPS-197 example correctly.
 - Requirements: FR-1, FR-2, FR-3, FR-5.
 
 ### US-2 — Share keys using public key cryptography

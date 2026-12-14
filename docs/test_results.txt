@@ -4,38 +4,45 @@ rootdir: D:\fall 2026\secure-comm-suite
 configfile: pyproject.toml
 testpaths: tests
 plugins: cov-7.1.0
-collected 146 items
+collected 184 items
 
-tests\test_aes_from_scratch.py ......                                    [  4%]
-tests\test_auth.py .............................                         [ 23%]
-tests\test_block_cipher.py ..................                            [ 36%]
-tests\test_hashing.py ........                                           [ 41%]
-tests\test_integration.py ...................                            [ 54%]
-tests\test_isolation.py ..                                               [ 56%]
-tests\test_key_management.py .........                                   [ 62%]
-tests\test_protocol.py .......................                           [ 78%]
-tests\test_public_key.py ..............                                  [ 87%]
-tests\test_regressions.py .............                                  [ 96%]
+tests\test_aes_from_scratch.py ...........                               [  5%]
+tests\test_attacks_demo.py ..                                            [  7%]
+tests\test_auth.py .............................                         [ 22%]
+tests\test_block_cipher.py ..................                            [ 32%]
+tests\test_cli.py ...                                                    [ 34%]
+tests\test_hashing.py ........                                           [ 38%]
+tests\test_integration.py ...................                            [ 48%]
+tests\test_isolation.py ..                                               [ 50%]
+tests\test_key_management.py .........                                   [ 54%]
+tests\test_protocol.py .......................                           [ 67%]
+tests\test_public_key.py ..............                                  [ 75%]
+tests\test_regressions.py .............                                  [ 82%]
+tests\test_rsa_from_scratch.py .........                                 [ 86%]
+tests\test_sha256_from_scratch.py ...................                    [ 97%]
 tests\test_vault.py .....                                                [100%]
 
 -- generated xml file: D:\fall 2026\secure-comm-suite\docs\test_results.xml ---
 =============================== tests coverage ================================
 _______________ coverage: platform win32, python 3.13.2-final-0 _______________
 
-Name                      Stmts   Miss  Cover   Missing
--------------------------------------------------------
-scs\__init__.py               1      0   100%
-scs\aes_from_scratch.py      71      0   100%
-scs\auth.py                 161      6    96%   174-176, 200, 204-205
-scs\block_cipher.py          91      0   100%
-scs\client.py               249     28    89%   39, 42, 53, 78, 88, 118, 140-142, 154, 157, 180, 184, 187-190, 225-226, 307-313, 322-323, 342
-scs\exceptions.py            11      0   100%
-scs\hashing.py               25      0   100%
-scs\key_management.py       122      8    93%   94, 97, 111, 118, 123, 127, 148-149
-scs\protocol.py             188     11    94%   73, 125-126, 131, 137-138, 164, 181, 264, 271, 273
-scs\public_key.py            87      1    99%   41
-scs\server.py               181     13    93%   52, 77-79, 83-84, 137-139, 175, 190, 200, 219
-scs\vault.py                128      9    93%   59, 73, 102, 134-135, 159-162, 164
--------------------------------------------------------
-TOTAL                      1315     76    94%
-======================= 146 passed in 82.01s (0:01:22) ========================
+Name                         Stmts   Miss  Cover   Missing
+----------------------------------------------------------
+scs\__init__.py                  1      0   100%
+scs\aes_from_scratch.py        102      0   100%
+scs\auth.py                    161      6    96%   174-176, 200, 204-205
+scs\block_cipher.py             91      0   100%
+scs\cli.py                     192     46    76%   43, 70-77, 84, 86, 88, 99-101, 118-119, 147, 156-157, 161, 169, 208-211, 215-216, 222-239, 257, 261
+scs\client.py                  249     26    90%   39, 42, 53, 78, 140-142, 154, 157, 180, 184, 187-190, 225-226, 307-313, 322-323, 342
+scs\exceptions.py               11      0   100%
+scs\hashing.py                  25      0   100%
+scs\key_management.py          122      8    93%   94, 97, 111, 118, 123, 127, 148-149
+scs\protocol.py                188     10    95%   73, 126, 131, 137-138, 164, 181, 264, 271, 273
+scs\public_key.py               87      1    99%   41
+scs\rsa_from_scratch.py        136     10    93%   44, 110, 147, 160, 163-164, 180, 187, 205, 218
+scs\server.py                  181     13    93%   52, 77-79, 83-84, 137-139, 175, 190, 200, 219
+scs\sha256_from_scratch.py      85      0   100%
+scs\vault.py                   128      9    93%   59, 73, 102, 134-135, 159-162, 164
+----------------------------------------------------------
+TOTAL                         1759    129    93%
+======================= 184 passed in 80.80s (0:01:20) ========================

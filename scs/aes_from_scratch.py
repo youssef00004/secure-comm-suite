@@ -1,8 +1,8 @@
 """Educational AES-128 single-block encryption written from scratch (FIPS-197).
 
 !!! EDUCATIONAL ONLY — NOT USED FOR REAL TRAFFIC !!!
-This file exists to show *how* the block cipher inside AES-GCM works. It encrypts exactly one
-16-byte block (no mode of operation, no decryption, no side-channel protection: table lookups indexed
+This file exists to show *how* the block cipher inside AES-GCM works. It encrypts and decrypts
+exactly one 16-byte block (no mode of operation, no side-channel protection: table lookups indexed
 by secret data leak timing). All real encryption in SCS goes through ``block_cipher.py``.
 
 AES-128 in one paragraph
@@ -11,10 +11,11 @@ AES-128 in one paragraph
     SubBytes (non-linear S-box substitution — confusion), ShiftRows and MixColumns (spread every byte
     over the whole block — diffusion) and AddRoundKey (XOR the round key). The 10th round omits
     MixColumns. All arithmetic on bytes is in the finite field GF(2^8) with the polynomial
-    x^8 + x^4 + x^3 + x + 1 (0x11B).
+    x^8 + x^4 + x^3 + x + 1 (0x11B). Decryption runs the inverse steps in reverse order
+    (InvShiftRows, InvSubBytes, AddRoundKey, InvMixColumns) with the round keys used backwards.
 
-Verified in ``tests/test_aes_from_scratch.py`` against FIPS-197 Appendix C.1 and against
-pycryptodome's AES-ECB on random blocks.
+Verified in ``tests/test_aes_from_scratch.py`` against FIPS-197 Appendix C.1 (both directions) and
+against pycryptodome's AES-ECB on random blocks.
 """
 from __future__ import annotations
 
@@ -55,6 +56,9 @@ def _build_sbox() -> list[int]:
 
 
 SBOX = _build_sbox()
+INV_SBOX = [0] * 256
+for _i, _s in enumerate(SBOX):
+    INV_SBOX[_s] = _i  # the S-box is a permutation, so it can be inverted by a lookup table
 RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36]  # x^(i-1) in GF(2^8)
 
 
@@ -116,6 +120,28 @@ def mix_columns(state: State) -> None:
         state[3][col] = _gmul(a[0], 3) ^ a[1] ^ a[2] ^ _gmul(a[3], 2)
 
 
+def inv_sub_bytes(state: State) -> None:
+    """Undo SubBytes with the inverse S-box."""
+    for row in range(4):
+        state[row] = [INV_SBOX[b] for b in state[row]]
+
+
+def inv_shift_rows(state: State) -> None:
+    """Undo ShiftRows: rotate row r right by r positions."""
+    for row in range(1, 4):
+        state[row] = state[row][-row:] + state[row][:-row]
+
+
+def inv_mix_columns(state: State) -> None:
+    """Multiply every column by the inverse matrix [[14,11,13,9],[9,14,11,13],[13,9,14,11],[11,13,9,14]]."""
+    for col in range(4):
+        a = [state[row][col] for row in range(4)]
+        state[0][col] = _gmul(a[0], 14) ^ _gmul(a[1], 11) ^ _gmul(a[2], 13) ^ _gmul(a[3], 9)
+        state[1][col] = _gmul(a[0], 9) ^ _gmul(a[1], 14) ^ _gmul(a[2], 11) ^ _gmul(a[3], 13)
+        state[2][col] = _gmul(a[0], 13) ^ _gmul(a[1], 9) ^ _gmul(a[2], 14) ^ _gmul(a[3], 11)
+        state[3][col] = _gmul(a[0], 11) ^ _gmul(a[1], 13) ^ _gmul(a[2], 9) ^ _gmul(a[3], 14)
+
+
 def aes128_encrypt_block(block16: bytes, key16: bytes) -> bytes:
     """Encrypt one 16-byte block with AES-128 (10 rounds). Educational only."""
     if len(block16) != 16 or len(key16) != 16:
@@ -132,4 +158,23 @@ def aes128_encrypt_block(block16: bytes, key16: bytes) -> bytes:
     sub_bytes(state)  # final round: no MixColumns
     shift_rows(state)
     add_round_key(state, words, 10)
+    return _state_to_bytes(state)
+
+
+def aes128_decrypt_block(block16: bytes, key16: bytes) -> bytes:
+    """Decrypt one 16-byte block with AES-128 (inverse cipher, FIPS-197 §5.3). Educational only."""
+    if len(block16) != 16 or len(key16) != 16:
+        raise ValueError("AES-128 needs a 16-byte block and a 16-byte key")
+    words = key_expansion(key16)
+    state = _bytes_to_state(block16)
+
+    add_round_key(state, words, 10)
+    for rnd in range(9, 0, -1):
+        inv_shift_rows(state)
+        inv_sub_bytes(state)
+        add_round_key(state, words, rnd)
+        inv_mix_columns(state)
+    inv_shift_rows(state)  # final round: no InvMixColumns
+    inv_sub_bytes(state)
+    add_round_key(state, words, 0)
     return _state_to_bytes(state)

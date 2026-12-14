@@ -1,0 +1,17 @@
+Attack                                                          Result   Protection that fired
+--------------------------------------------------------------------------------------------------------------------------
+Impersonation: Mallory signs a message as 'alice'               BLOCKED  SignatureError: signature check failed: message not from 'alice' or modified
+Server edits message metadata (timestamp)                       BLOCKED  SignatureError: signature check failed: message not from 'alice' or modified
+Server swaps Bob's public key (key substitution)                BLOCKED  UntrustedKeyError: WARNING: the public key of 'bob' changed!
+Eavesdropper reads the login frame on the network               BLOCKED  only ciphertext is visible: j5OpquhaRXeMYrDsR55boeZO...
+Attacker flips one bit of an encrypted frame                    BLOCKED  IntegrityError: AES-GCM authentication failed: data was modified or the key is wrong
+Attacker replays a captured frame                               BLOCKED  ReplayError: unexpected frame sequence 0 (expected 1): replayed, dropped or reordered frame
+Attacker reflects the client's frame back to the client         BLOCKED  IntegrityError: AES-GCM authentication failed: data was modified or the key is wrong
+Attacker edits an encrypted vault file on disk                  BLOCKED  IntegrityError: AES-GCM authentication failed: data was modified or the key is wrong
+Online password guessing (5 wrong guesses, then the right one)  BLOCKED  AccountLockedError: account locked, try again in 60 s
+Offline cracking of a stolen password database                  BLOCKED  scrypt costs 36.6 ms and 16 MB per guess, about 5,390x a plain SHA-256
+Attacker guesses a session token                                BLOCKED  AuthenticationError: invalid or expired session token
+Nonce reuse (the skeleton's bug)                                BLOCKED  a reused nonce leaks b'retreat at nine!'; SCS draws a fresh nonce every time
+RSA malleability (textbook RSA vs OAEP)                         BLOCKED  textbook RSA turned 1000 into 2000; OAEP rejected it -> IntegrityError: RSA-OAEP unwrap failed: wrong private key or modified data
+
+13/13 attacks blocked

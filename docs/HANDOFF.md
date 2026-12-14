@@ -1,10 +1,11 @@
-> **Historical baseline (4 December 2026):** This file documents the original implementation, Git log, and old results. For the revised implementation, use `POST_AUDIT.md`, `requirements.md` and `architecture.md`. Do not present the old 133-test / 96% result as a rerun of the repaired code.
-
 # HANDOFF — Secure Communication Suite
 
-This is the source document for the final Word report and the four phase presentations. Every
-number in it comes from a real run on the development machine (Windows 11, Intel 64-bit,
-Python 3.12.3, pycryptodome 4.7.0, 4 December 2026).
+This is the source document for the final Word report and the four phase presentations. It
+describes the final revision (branch `khm`, December 2026). The phase 1-4 work is on the phase
+branches and tags; the later fixes and additions are listed in section 9. Every number comes from a
+real run on the development machine (Windows 11, Intel 64-bit, Python 3.13.2). The files in `docs/`
+(`test_results.txt`, `demo_output.txt`, `attacks_output.txt`, `benchmark_latest.txt`) hold the
+latest recorded output.
 
 ---
 
@@ -44,11 +45,12 @@ project was built in four phases on separate git branches, each finished with a 
 The suite has three layers (see `docs/architecture.md`, component diagram). The **crypto primitives
 layer** is `scs/block_cipher.py` (AES-256-GCM and the fixed `EncryptionWorker`),
 `scs/public_key.py` (RSA-2048 with the `RSAPublicKey`/`RSAPrivateKey` wrappers),
-`scs/hashing.py` (SHA-256/HMAC) and the educational `scs/aes_from_scratch.py`. The **security
+`scs/hashing.py` (SHA-256/HMAC) and three educational modules written from scratch with only the
+standard library: `scs/aes_from_scratch.py`, `scs/sha256_from_scratch.py` and `scs/rsa_from_scratch.py`. The **security
 services layer** is `scs/key_management.py` (`KeyStore`), `scs/auth.py` (`UserStore`,
 `SessionManager`), `scs/protocol.py` (framing, `SecureChannel`, envelopes) and `scs/vault.py`
 (`Vault`). The **application layer** is `scs/server.py` (`SCSServer`), `scs/client.py` (`Client`),
-`scs/cli.py` (menus) and `demo.py`. Errors are shared through `scs/exceptions.py`. A design rule
+`scs/cli.py` (menus), `demo.py` and `scripts/attacks_demo.py`. Errors are shared through `scs/exceptions.py`. A design rule
 ("crypto isolation") lets only the three primitive modules import pycryptodome, and
 `tests/test_isolation.py` enforces it. This keeps the cryptography in one replaceable place.
 
@@ -56,7 +58,9 @@ services layer** is `scs/key_management.py` (`KeyStore`), `scs/auth.py` (`UserSt
 
 Symmetric encryption uses **AES-256-GCM** with a fresh random 96-bit nonce for each encryption
 (`block_cipher.encrypt`), and **AES-128** is also implemented by hand for teaching
-(`aes_from_scratch.aes128_encrypt_block`). Public-key cryptography uses **RSA-2048**: **OAEP-SHA256**
+(`aes_from_scratch.aes128_encrypt_block` / `aes128_decrypt_block`). **SHA-256** and **textbook RSA**
+(Miller-Rabin primes, square-and-multiply, CRT decryption) are implemented by hand too
+(`sha256_from_scratch`, `rsa_from_scratch`). Public-key cryptography uses **RSA-2048**: **OAEP-SHA256**
 to wrap AES keys (`public_key.wrap_key`) and **PSS-SHA256** for signatures (`public_key.sign`). The two
 are combined into **hybrid encryption** (`public_key.hybrid_encrypt`). Integrity uses **SHA-256**
 (`hashing.sha256_bytes`/`sha256_file`) and **HMAC-SHA256** with constant-time comparison
@@ -94,7 +98,8 @@ The skeleton's `EncryptionWorker` is kept as a queue-consuming thread but fixed:
 nonce per item, outputs `WorkResult(item_id, nonce, ciphertext, tag, error)`, takes the key from the
 caller (or per item), and catches every per-item exception (see section 8). Internally AES runs the
 SubBytes / ShiftRows / MixColumns / AddRoundKey rounds that `aes_from_scratch.py` implements
-step by step. That implementation matches FIPS-197 and pycryptodome on 50 random blocks.
+step by step, together with the inverse cipher (InvShiftRows, InvSubBytes, InvMixColumns, round keys
+in reverse). Both directions match the FIPS-197 example and pycryptodome on 50 random blocks.
 
 #### P2.2 What is the role of the public key module?
 
@@ -108,6 +113,14 @@ which the benchmark shows is about 900× faster than RSA alone on 10 MB. The mod
 2048-bit key pairs, refuses shorter ones, computes fingerprints, and keeps keys inside the
 `RSAPublicKey` / `RSAPrivateKey` wrappers. A private key is only exported with a password.
 
+To show what happens inside RSA, `rsa_from_scratch.py` implements it by hand: random primes tested
+with Miller-Rabin, `n = p*q`, `d = e^-1 mod phi(n)` with the extended Euclidean algorithm,
+square-and-multiply exponentiation, and decryption with the Chinese Remainder Theorem (about 3x
+faster). It reproduces the classic worked example (p = 61, q = 53, m = 65 → c = 2790) and gives the
+same results as pycryptodome's keys. It is *textbook* RSA, so `scripts/attacks_demo.py` uses it to
+show the malleability attack (multiplying a ciphertext by 2^e doubles the plaintext). The same attack
+fails against the OAEP padding used by the real module.
+
 #### P2.3 How does hashing ensure data integrity?
 
 SHA-256 maps any input to a 256-bit digest. Changing even one bit of the input changes the digest
@@ -120,6 +133,12 @@ SHA-256 of the original and the decrypted file, so users can see they are identi
 an attacker, so in SCS digests are always protected by a key: inside AES-GCM ciphertext, under an
 RSA-PSS signature (which hashes with SHA-256 internally), or as an HMAC (`hmac_sha256`). MD5 is
 only offered as `md5_insecure`, with documented collision attacks.
+
+`sha256_from_scratch.py` implements SHA-256 by hand (padding, the 64-word message schedule and the
+64 compression rounds, with the constants derived from the cube and square roots of the first
+primes). It matches the NIST example vectors and `hashlib` on every padding boundary, and a test
+shows the avalanche effect (one flipped input bit changes about half of the 256 output bits). CLI
+menu 6 prints the library digest and the from-scratch digest side by side.
 
 ### Phase 3 — Key management & authentication
 
@@ -135,8 +154,10 @@ registration). Contacts' keys come from the server directory but are checked wit
 fingerprint out of band (`test_tofu_detects_changed_key`, `test_unvouched_key_change_is_refused`).
 The server key is pinned the same way (`server_fingerprint.txt`). **Session keys** are never stored:
 each message and each vault file gets a new AES-256 key that only exists wrapped with RSA.
-**Rotation:** `rotate` checks the password, archives the old pair as `*.revoked.pem`, writes a new
-pair, and restores the old pair if anything fails. The client publishes the new key with a statement
+**Rotation:** the client first writes an encrypted recovery journal holding the old and the new pair
+(`stage_rotation`), publishes the new key, and only then installs it (`finish_rotation`), archiving
+the old pair as `*.revoked.pem`. If the update is interrupted, the next login compares the journal
+with the key the server actually holds and finishes or undoes the rotation. The client publishes the new key with a statement
 signed by both the old and the new key, so contacts move their trust automatically and messages that
 were already in flight remain readable.
 
@@ -179,8 +200,7 @@ real server on an ephemeral port (`tests/test_integration.py`).
 
 #### P4.2 What tests were conducted?
 
-There are 133 automated pytest tests in 10 files, all passing, with **96 % line coverage** of `scs/`
-(cli.py excluded, see section 5). **Unit tests** check every primitive against known vectors (FIPS-197
+There are 184 automated pytest tests in 15 files, all passing (coverage 93%). **Unit tests** check every primitive against known vectors (FIPS-197
 C.1/B, SHA-256 "abc", RFC 4231 HMAC). They also check security properties: tampering with ciphertext,
 tag, nonce or AAD is detected; 1000 nonces are unique; wrong keys fail; signatures fail on modified
 data; private keys are refused as public keys; files are not overwritten; lockout and token expiry
@@ -191,7 +211,12 @@ plaintext, password or token crosses the network; inbox tampering; replay (also 
 restart); an impostor server; missing or forged tokens; sender spoofing; lockout over the network;
 key rotation with in-flight messages; forged rotation proofs; and server limits. **Vault tests**
 encrypt 10 files with 4 workers and compare hashes. An isolation test enforces the crypto layering.
-Beyond pytest, the CLI was driven end to end by a script, `demo.py` was run, and a benchmark was taken.
+**Regression tests** cover the fixes made after the phase reviews (registration validation,
+interrupted rotation, archived vault keys, fetch limits, minimum key size). **From-scratch tests**
+check AES-128, SHA-256 and RSA against FIPS-197, NIST and textbook vectors and against the library.
+**CLI tests** drive every menu option through scripted input. **Attack tests** run
+`scripts/attacks_demo.py` and require all 13 attacks to be blocked. Beyond pytest, `demo.py` was
+run and a benchmark was taken.
 
 #### P4.3 How does the suite secure internet services?
 
@@ -242,6 +267,22 @@ Functional requirement IDs (FR-x) and non-functional ones (NFR-x) are defined in
 | `aes128_encrypt_block(block16: bytes, key16: bytes) -> bytes` | Educational AES-128 single-block encryption. |
 | `key_expansion(key16) -> list[list[int]]` | 44-word key schedule. |
 | `sub_bytes`, `shift_rows`, `mix_columns`, `add_round_key` | Individual round steps on the 4×4 state. |
+| `aes128_decrypt_block(block16, key16) -> bytes` | Inverse cipher; `inv_sub_bytes`, `inv_shift_rows`, `inv_mix_columns`. |
+
+### `scs.sha256_from_scratch`
+| Signature | Description |
+|---|---|
+| `sha256(data) -> bytes` / `sha256_hex(data) -> str` | Educational SHA-256 (FIPS 180-4). |
+| `class SHA256(data=b"")` | Incremental `update` / `digest` / `hexdigest`, like `hashlib`. |
+| `pad(message) -> bytes`, `compress(state, block) -> list[int]`, `K`, `H0` | Padding, one compression call, constants. |
+
+### `scs.rsa_from_scratch`
+| Signature | Description |
+|---|---|
+| `generate_keypair(bits=2048) -> (PrivateKey, PublicKey)` | Miller-Rabin primes, e = 65537. |
+| `mod_pow`, `egcd`, `mod_inverse`, `is_probable_prime`, `generate_prime` | Number theory building blocks. |
+| `encrypt_int` / `decrypt_int` / `decrypt_int_crt` | Textbook RSA; CRT decryption. |
+| `encrypt_bytes` / `decrypt_bytes`, `sign` / `verify` | Short messages; hash-then-sign with the from-scratch SHA-256. |
 
 ### `scs.public_key`
 | Signature | Description |
@@ -317,7 +358,7 @@ Functional requirement IDs (FR-x) and non-functional ones (NFR-x) are defined in
 | `decrypt_file(path, password, out_dir=None) -> VaultResult` / `decrypt_all(password, out_dir=None)` | Decrypt and report SHA-256. |
 
 ### `scs.cli`
-`python -m scs.cli server [--host --port --data]` · `python -m scs.cli client --user NAME [--host --port --data]`
+`python -m scs.cli server [--host --port --data]` · `python -m scs.cli client --user NAME [--host --port --data --message-max-age SECONDS]`
 
 ---
 
@@ -326,60 +367,55 @@ Functional requirement IDs (FR-x) and non-functional ones (NFR-x) are defined in
 Command: `pytest --cov=scs --cov-report=term-missing --junitxml=docs/test_results.xml`.
 Full output: `docs/test_results.txt`. JUnit XML: `docs/test_results.xml`.
 
-| Test file | Tests | Result |
+| Test file | Tests | What it covers |
 |---|---|---|
-| `tests/test_aes_from_scratch.py` | 6 | 6 passed |
-| `tests/test_auth.py` | 29 | 29 passed |
-| `tests/test_block_cipher.py` | 18 | 18 passed |
-| `tests/test_hashing.py` | 8 | 8 passed |
-| `tests/test_integration.py` | 19 | 19 passed |
-| `tests/test_isolation.py` | 2 | 2 passed |
-| `tests/test_key_management.py` | 9 | 9 passed |
-| `tests/test_protocol.py` | 23 | 23 passed |
-| `tests/test_public_key.py` | 14 | 14 passed |
-| `tests/test_vault.py` | 5 | 5 passed |
-| **Total** | **133** | **133 passed, 0 failed** (≈ 58 s) |
+| `tests/test_aes_from_scratch.py` | 11 | FIPS-197 vectors both directions, S-box and inverse, 50 random blocks vs library |
+| `tests/test_attacks_demo.py` | 2 | All 13 attacks in `scripts/attacks_demo.py` are blocked |
+| `tests/test_auth.py` | 29 | Registration rules, scrypt hashes, lockout, tokens |
+| `tests/test_block_cipher.py` | 18 | AES-GCM round trip, tampering, nonces, files, EncryptionWorker |
+| `tests/test_cli.py` | 3 | Every CLI menu option through scripted input, error reporting |
+| `tests/test_hashing.py` | 8 | SHA-256 vectors, files, HMAC (RFC 4231) |
+| `tests/test_integration.py` | 19 | Real server: messaging, wire capture, tampering, replay, pinning, rotation |
+| `tests/test_isolation.py` | 2 | Only the three primitive modules import pycryptodome |
+| `tests/test_key_management.py` | 9 | Encrypted key storage, rotation, TOFU |
+| `tests/test_protocol.py` | 23 | Framing, handshake, envelopes, replay and freshness |
+| `tests/test_public_key.py` | 14 | OAEP, PSS, hybrid encryption, key wrappers |
+| `tests/test_regressions.py` | 13 | Fixes made after the phase reviews |
+| `tests/test_rsa_from_scratch.py` | 9 | Worked example, Miller-Rabin, CRT, signatures, malleability, library keys |
+| `tests/test_sha256_from_scratch.py` | 19 | NIST vectors, constants, padding boundaries, avalanche effect |
+| `tests/test_vault.py` | 5 | Parallel vault encryption and decryption |
+| **Total** | **184** | **184 passed, 0 failed** |
 
-| Module | Statements | Missed | Coverage |
-|---|---|---|---|
-| `scs/__init__.py` | 1 | 0 | 100 % |
-| `scs/aes_from_scratch.py` | 71 | 0 | 100 % |
-| `scs/auth.py` | 145 | 0 | 100 % |
-| `scs/block_cipher.py` | 91 | 0 | 100 % |
-| `scs/client.py` | 192 | 16 | 92 % |
-| `scs/exceptions.py` | 11 | 0 | 100 % |
-| `scs/hashing.py` | 25 | 0 | 100 % |
-| `scs/key_management.py` | 85 | 0 | 100 % |
-| `scs/protocol.py` | 186 | 13 | 93 % |
-| `scs/public_key.py` | 83 | 1 | 99 % |
-| `scs/server.py` | 150 | 11 | 93 % |
-| `scs/vault.py` | 114 | 4 | 96 % |
-| **Total** | **1154** | **45** | **96 %** |
-
-`scs/cli.py` is excluded from coverage (`pyproject.toml`) because it is interactive. It was tested
-manually with a scripted run covering every menu option. Most of the remaining missed lines are
-defensive error branches (socket errors, malformed frames from a misbehaving peer).
+Line coverage of `scs/` (now including `cli.py`) is printed at the end of `docs/test_results.txt`.
+The earlier run of the 146 tests that existed before the from-scratch, CLI and attack tests were
+added gave 94 % coverage with `cli.py` excluded. Most remaining missed lines are defensive error
+branches (socket errors, malformed frames from a misbehaving peer).
 
 ---
 
 ## 6. Benchmark (`scripts/benchmark.py`)
 
-Machine: Intel64 Family 6 Model 186 (13th-gen Core class) · Windows 11 · Python 3.12.3 ·
-pycryptodome 4.7.0. Best of 3–5 runs, encryption only.
+Machine: Intel64 Family 6 Model 183 · Windows 11 · Python 3.13.2 (13 December 2026,
+`docs/benchmark_latest.txt`). Best of 3–5 runs, encryption only.
 
 | Data size | AES-256-GCM encrypt | RSA-2048-OAEP encrypt (190-byte chunks) | SHA-256 | Hybrid RSA+AES encrypt |
 |---|---|---|---|---|
-| 1 KB | 0.035 ms | 0.4 ms (6 RSA ops) | 0.004 ms | 0.101 ms |
-| 1 MB | 0.432 ms | 364.9 ms (5519 RSA ops) | 0.502 ms | 0.525 ms |
-| 10 MB | 3.853 ms | 3752.6 ms (55189 RSA ops) | 5.002 ms | 4.192 ms |
+| 1 KB | 0.033 ms | 0.3 ms (6 RSA ops) | 0.004 ms | 0.096 ms |
+| 1 MB | 0.415 ms | 336.1 ms (5519 RSA ops) | 0.461 ms | 0.480 ms |
+| 10 MB | 3.592 ms | 3406.8 ms (55189 RSA ops) | 4.142 ms | 3.587 ms |
 
 | Single RSA-2048 operation | Time |
 |---|---|
-| OAEP unwrap (private key) | 0.59 ms |
-| PSS sign 1 KB (private key) | 0.58 ms |
-| Key pair generation | 36 ms (varies a lot between runs, since it depends on prime search) |
+| OAEP unwrap (private key) | 0.48 ms |
+| PSS sign 1 KB (private key) | 0.56 ms |
+| Key pair generation | 145 ms (varies a lot between runs, since it depends on prime search) |
 
-**Interpretation:** AES-GCM runs at about 2.7 GB/s (AES-NI). RSA alone would take about 3.7 s for 10 MB
+The benchmark also prints a second table comparing the from-scratch modules with the library
+(AES-128 block, SHA-256 of 64 KB, RSA-2048 exponentiation and key generation) and the CRT speed-up.
+Pure Python is hundreds to thousands of times slower than the C library for AES and SHA-256, which
+is why the from-scratch code is for learning only.
+
+**Interpretation:** AES-GCM runs at about 2.7 GB/s (AES-NI). RSA alone would take about 3.4 s for 10 MB
 and can only process 190 bytes per operation. Hybrid encryption costs one RSA operation plus AES,
 so it is only slightly slower than AES for large data. This is why SCS wraps a per-message AES key with RSA.
 
@@ -393,33 +429,34 @@ so it is only slightly slower than AES for large data. This is why SCS wraps a p
 |---|---|---|
 | **Eavesdropping** on the network | SecureChannel: AES-256-GCM frames under a per-connection key exchanged with RSA-OAEP. Messages are also E2E encrypted for the recipient. | `test_wire_never_contains_plaintext`, demo step 5 |
 | **Tampering** with traffic or stored messages | GCM tags on frames and envelopes, the RSA-PSS signature over every envelope field, and the SHA-256 body digest | `test_tampered_frame_rejected`, `test_envelope_tampering_detected[*]`, `test_message_tampered_in_server_inbox_is_rejected`, demo step 7 |
-| **Replay** | Frame sequence numbers + direction in the AAD; envelope `msg_id` persisted in `seen_ids.json`; 5-minute freshness window | `test_replayed_and_tampered_frames_rejected`, `test_reflected_frame_rejected`, `test_replayed_envelope_is_rejected_even_after_restart`, `test_stale_and_future_messages_rejected`, demo step 8 |
+| **Replay** | Frame sequence numbers + direction in the AAD; envelope `msg_id` persisted in `seen_ids.json`; 7-day freshness window (configurable) | `test_replayed_and_tampered_frames_rejected`, `test_reflected_frame_rejected`, `test_replayed_envelope_is_rejected_even_after_restart`, `test_stale_and_future_messages_rejected`, demo step 8 |
 | **Man-in-the-middle** | Server key pinned on first use (`KeyPinningError`) plus key confirmation. Contact keys checked with TOFU; rotation accepted only with a dual-signed proof | `test_pinning_detects_different_server_key`, `test_changed_server_key_triggers_pinning_error`, `test_unvouched_key_change_is_refused`, `test_forged_rotation_proof_is_rejected`, demo step 9 |
 | **Online password guessing** | Lockout after 5 failures for 60 s; identical errors and timing for unknown users; password policy | `test_lockout_after_5_failures_and_unlock`, `test_lockout_over_network`, demo step 4 |
 | **Stolen server database** | Only salted scrypt hashes (memory-hard) and E2E ciphertext are stored. The server key file is encrypted. No private user keys on the server. | `test_password_not_stored_in_clear`, `test_server_stores_only_ciphertext_and_hashes` |
 | **Stolen laptop** | Private key encrypted (PKCS#8 + scrypt + AES-256); vault files encrypted with RSA-wrapped AES-256-GCM keys; tokens only in memory | `test_private_key_file_is_not_plaintext_pem`, `test_wrong_password_cannot_load`, vault `test_wrong_password_fails` |
 | Sender spoofing by a logged-in user | Server checks `envelope.from` against the token's user; recipient checks the PSS signature | `test_cannot_send_as_someone_else`, `test_wrong_sender_key_fails_signature` |
 | Session hijacking / missing auth | 256-bit random tokens, 30-minute TTL, logout, token required for every command except register/login | `test_requests_without_valid_token_refused`, `test_session_token_valid_and_expires`, `test_logout_invalidates_token` |
+| Weak cryptographic constructions (nonce reuse, unpadded RSA) | Fresh random nonce for every GCM encryption; RSA only with OAEP and PSS padding | `scripts/attacks_demo.py` (nonce reuse leaks the second plaintext, textbook RSA is malleable, OAEP rejects the same trick), `test_textbook_rsa_is_malleable` |
 | Resource exhaustion | 16 MB frame limit, 1 MB envelope limit, 1000-message inbox limit, 300 s idle timeout, scrypt outside the global lock | `test_oversized_and_malformed_frames_rejected`, `test_oversized_envelope_refused`, `test_idle_connection_is_dropped` |
 
 ### Honest limitations
 
 - **TOFU instead of a certificate authority.** The first contact with a user or server is trusted blindly. An attacker present during that first connection could substitute keys. Mitigation: compare fingerprints out of band (CLI menu 5).
 - **No forward secrecy.** Session keys are wrapped with the server's long-term RSA key, and message keys with the recipient's long-term key. If a private key and recorded traffic are both stolen later, old traffic can be decrypted. Ephemeral (EC)DH as in TLS 1.3 or the Signal double ratchet would fix this.
-- **Single server**, at-most-once delivery (fetch deletes before the client confirms), JSON files instead of a database, and no horizontal scaling.
+- **Single server**, JSON files instead of a database, and no horizontal scaling. Messages leave the inbox only after the client acknowledges them; a message redelivered after a crash is reported as a replay.
 - **CLI only**, with no GUI. Passwords are typed with `getpass`.
 - Lockout reveals that an account exists after 5 attempts. Usernames are visible to logged-in users.
 - Metadata (who talks to whom, and when) is visible to the server.
 - `trusted_keys.json` and `seen_ids.json` are not integrity-protected against local malware.
 - Files are processed fully in memory (fine for tens of MB). There is no streaming encryption.
-- The educational AES-128 is not constant-time and is never used for real data.
+- The educational AES-128, SHA-256 and RSA modules are not constant-time and are never used for real data.
 
 ### Future work
 
 Ephemeral ECDH (X25519) for forward secrecy and Ed25519 signatures; a small CA or a key transparency
 log instead of TOFU; acknowledged delivery and offline queues in SQLite; streaming chunked AEAD
 for large files; pruning of seen message IDs; multi-device support; a GUI or web client; replacing the
-pycryptodome internals with the hand-written AES (already isolated in three modules).
+pycryptodome internals with the hand-written modules (already isolated in three modules).
 
 ---
 
@@ -457,7 +494,8 @@ See the end of this document (appended after the final merge so that it is compl
 - [Phase 4 review — integration & testing](reviews/phase-4-review.md)
 
 Other artifacts: `docs/architecture.md`, `docs/requirements.md`, `docs/diagrams/*.mmd`,
-`docs/demo_output.txt`, `docs/test_results.txt`, `docs/test_results.xml`, `docs/benchmark_results.md`.
+`docs/demo_output.txt`, `docs/attacks_output.txt`, `docs/test_results.txt`, `docs/test_results.xml`,
+`docs/benchmark_latest.txt`.
 
 ---
 
@@ -534,3 +572,28 @@ Tags:
 | `v1.0` | Release 1.0: all four phases complete (this commit) |
 
 Branches: `main`, `phase-1-design`, `phase-2-crypto-modules`, `phase-3-keys-auth`, `phase-4-integration`. Each was merged with `--no-ff`.
+
+### Revision after the phase reviews (branch `khm`)
+
+After release 1.0 the team audited the code again and made the following commits on the `khm`
+branch (oldest first, from `git log --oneline main..khm`):
+
+```
+e2a840d added validation for registeration inputs before generating keys
+4d65074 added a a recoverable rotation mechanism using an encrypted recovery journal
+b9ab80f fixed indentation errors
+4b554ee added fixes to vault file
+376e11c removed hardcoded passphrase
+2794abf now user store maintains the most recent 32 rotation statements.
+4f9eeea fix : Minimum RSA key-size validation is now enforced by both public-key and private-key wrappers.
+13d5581 increased the time for offline users from 5 minutes to 7 days
+d33ac5f added logout function in the cli
+b5ef12a demo nowgenerate temporary random passphrases and avoid printing session-token fragments.
+586acf9 improved tests and added test regressions
+318c501 all tests work
+41e9230 updated all .md files
+```
+
+Later commits add the from-scratch SHA-256 and RSA modules, AES-128 decryption, the CLI tests,
+the attack demo and the submission script. Run `git log --oneline --graph --all` for the full,
+current history.

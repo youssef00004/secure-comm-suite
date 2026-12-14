@@ -13,7 +13,7 @@ import math
 import sys
 from pathlib import Path
 
-from . import hashing, protocol
+from . import hashing, protocol, sha256_from_scratch
 from .client import Client
 from .exceptions import SCSError, UntrustedKeyError
 from .server import DEFAULT_HOST, DEFAULT_PORT, SCSServer
@@ -119,9 +119,16 @@ def do_fingerprints(c: Client) -> None:
             print(f"  {user:<20} {fp}  [trusted]")
 
 
+SCRATCH_HASH_LIMIT = 1024 * 1024  # the pure-Python SHA-256 is slow, so only cross-check files up to 1 MB
+
+
 def do_hash(_c: Client) -> None:
     path = Path(input("File to hash: ").strip().strip('"'))
-    print(f"SHA-256: {hashing.sha256_file(path)}")
+    digest = hashing.sha256_file(path)
+    print(f"SHA-256: {digest}")
+    if path.stat().st_size <= SCRATCH_HASH_LIMIT:
+        own = sha256_from_scratch.sha256_hex(path.read_bytes())
+        print(f"SHA-256 (from scratch): {own}  [{'matches' if own == digest else 'MISMATCH'}]")
     print(f"MD5    : {hashing.md5_insecure(path.read_bytes())}  (insecure, shown for comparison only)")
 
 

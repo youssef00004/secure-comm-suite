@@ -41,7 +41,9 @@ library, and any module may use `secrets` for randomness.
 | Purpose | Technique | Where |
 |---|---|---|
 | Confidentiality + integrity of data | AES-256-GCM (AEAD), 96-bit random nonce per encryption | `block_cipher.py` |
-| Teaching the block cipher internals | AES-128 from scratch, checked against FIPS-197 | `aes_from_scratch.py` |
+| Teaching the block cipher internals | AES-128 encryption and decryption from scratch, checked against FIPS-197 | `aes_from_scratch.py` |
+| Teaching the hash internals | SHA-256 from scratch, checked against the NIST vectors and `hashlib` | `sha256_from_scratch.py` |
+| Teaching the public key internals | Textbook RSA from scratch: Miller-Rabin, extended Euclid, CRT | `rsa_from_scratch.py` |
 | Key transport | RSA-2048 OAEP with SHA-256 | `public_key.wrap_key` |
 | Origin authentication / non-repudiation | RSA-PSS with SHA-256 | `public_key.sign` / `verify` |
 | Integrity digests | SHA-256, HMAC-SHA256 | `hashing.py` |

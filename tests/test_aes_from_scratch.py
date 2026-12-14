@@ -42,3 +42,39 @@ def test_50_random_blocks_match_pycryptodome() -> None:
 def test_rejects_wrong_sizes() -> None:
     with pytest.raises(ValueError):
         aes.aes128_encrypt_block(b"short", b"k" * 16)
+
+
+def test_fips197_appendix_c1_decrypt() -> None:
+    key = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+    ciphertext = bytes.fromhex("69c4e0d86a7b0430d8cdb78070b4c55a")
+    assert aes.aes128_decrypt_block(ciphertext, key).hex() == "00112233445566778899aabbccddeeff"
+
+
+def test_inverse_sbox() -> None:
+    assert all(aes.INV_SBOX[aes.SBOX[b]] == b for b in range(256))
+    assert aes.INV_SBOX[0x63] == 0x00
+
+
+def test_inverse_steps_undo_forward_steps() -> None:
+    block = os.urandom(16)
+    state = aes._bytes_to_state(block)
+    aes.shift_rows(state)
+    aes.inv_shift_rows(state)
+    aes.mix_columns(state)
+    aes.inv_mix_columns(state)
+    aes.sub_bytes(state)
+    aes.inv_sub_bytes(state)
+    assert aes._state_to_bytes(state) == block
+
+
+def test_50_random_blocks_decrypt_like_pycryptodome() -> None:
+    for _ in range(50):
+        key, block = os.urandom(16), os.urandom(16)
+        ciphertext = AES.new(key, AES.MODE_ECB).encrypt(block)
+        assert aes.aes128_decrypt_block(ciphertext, key) == block
+        assert aes.aes128_decrypt_block(aes.aes128_encrypt_block(block, key), key) == block
+
+
+def test_decrypt_rejects_wrong_sizes() -> None:
+    with pytest.raises(ValueError):
+        aes.aes128_decrypt_block(b"short", b"k" * 16)

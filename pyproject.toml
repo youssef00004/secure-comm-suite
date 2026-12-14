@@ -11,4 +11,3 @@ filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.coverage.run]
 source = ["scs"]
-omit = ["scs/cli.py"]

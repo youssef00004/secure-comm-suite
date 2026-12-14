@@ -2,17 +2,17 @@
 ========================================================================
  STEP 1: Start the server
 ========================================================================
-  listening on 127.0.0.1:58517
-  server RSA-2048 key fingerprint: FD:A0:EC:8D:D2:D3:BC:59:5A:A4:1F:03:FB:17:79:8A
+  listening on 127.0.0.1:58393
+  server RSA-2048 key fingerprint: 03:54:C7:BA:7C:80:9B:AF:14:3F:37:77:EA:EF:ED:71
   (private key stored encrypted: PKCS#8 + scrypt + AES-256)
 
 ========================================================================
  STEP 2: Alice and Bob register (RSA-2048 key pairs generated locally)
 ========================================================================
-  alice fingerprint: 55:89:20:A7:17:5C:FF:98:51:84:4C:1C:6D:6A:CA:76
-  bob   fingerprint: 3B:EB:0A:CB:38:55:8A:AC:99:1D:60:7D:43:47:50:E6
-  server key pinned by alice on first connection: FD:A0:EC:8D:D2:D3:BC:59:5A:A4:1F:03:FB:17:79:8A
-  server stores for alice: salt=bc1eb5174768f3465502d7e9f4585058 scrypt_hash=e0e580bdceaa80aa89a6305a5afd9064...
+  alice fingerprint: D7:41:1D:92:1C:8C:8E:F3:9B:17:4E:F2:F3:31:2F:0B
+  bob   fingerprint: 9D:2A:8A:0E:56:2B:4B:7A:5E:A1:66:FC:70:3D:9E:DF
+  server key pinned by alice on first connection: 03:54:C7:BA:7C:80:9B:AF:14:3F:37:77:EA:EF:ED:71
+  server stores for alice: salt=555ee530b042eb960f4b779f6ab626db scrypt_hash=ae9227dfe77130c7332ba7b47da20dc8...
   private key file begins: -----BEGIN ENCRYPTED PRIVATE KEY-----
 
 ========================================================================
@@ -35,21 +35,21 @@
 ========================================================================
  STEP 5: Alice sends Bob an end-to-end encrypted, signed message
 ========================================================================
-  message id: 8231449e-cc02-41c0-8759-19b4f1c0bd86
+  message id: b5e2116c-43cb-4fc7-9d49-f42c24b099d2
   what the SERVER stores (ciphertext only):
     from       : alice
     to         : bob
-    timestamp  : 2026-12-13T19:36:53+00:00
-    wrapped_key: ObYtgTUUA0gpwujLVblJksdluP3ho107gGCdtIK3HIW2t9TE...
-    ciphertext : FD4BzCu6BTJJSXrx9kOrFLCFGZZNUy+7JObJGJ6RIZNTEIXg...
-    tag        : FOwMFaxU6ynT4m1J1WpBxQ==...
-    signature  : K6zBRffwHgK3V0MRwa+KDdPlIDjovqIAVUI2EoffMJUubGCr...
+    timestamp  : 2026-12-14T18:30:37+00:00
+    wrapped_key: OglZXlHYJ/QX1dW+ygSAMevr7ngmY2iHFokZUHBioJ0I3CnR...
+    ciphertext : JVssY6AglwUdccmGkbO5sMsjW9du9cNQbw45gX9Oyx4WTHzB...
+    tag        : z0Yd4tRpFMGjcAqy15dY4Q==...
+    signature  : Bz5d+uCdfHGx66XHJGLPg/p7LUsdwNrC0xmBo+rSySPbdh2K...
   plaintext visible on server? False
 
 ========================================================================
  STEP 6: Bob opens the message and sees the verification report
 ========================================================================
-  from      : alice   sent 2026-12-13T19:36:53+00:00
+  from      : alice   sent 2026-12-14T18:30:37+00:00
   body      : 'Hi Bob, the meeting moved to 15:00 in room B204.'
   report    : signature_ok=True  integrity_ok=True  fresh=True
   key note  : new contact key trusted (TOFU)
@@ -58,7 +58,7 @@
  STEP 7: Attacker with access to the server tampers with a stored message
 ========================================================================
   one bit of the stored ciphertext was flipped
-  from      : alice   sent 2026-12-13T19:36:53+00:00
+  from      : alice   sent 2026-12-14T18:30:37+00:00
   REJECTED  : SignatureError: signature check failed: message not from 'alice' or modified
   report    : signature_ok=False  integrity_ok=False  fresh=False
 
@@ -66,27 +66,27 @@
  STEP 8: Replay attack: an old valid message is re-injected
 ========================================================================
   Bob receives the original:
-  from      : alice   sent 2026-12-13T19:36:53+00:00
+  from      : alice   sent 2026-12-14T18:30:37+00:00
   body      : 'Door code for today: 4711'
   report    : signature_ok=True  integrity_ok=True  fresh=True
   attacker re-injects the same envelope:
-  from      : alice   sent 2026-12-13T19:36:53+00:00
-  REJECTED  : ReplayError: message a5504e3a-e59c-4e74-a85b-f83aee7227bf was already received (replay)
+  from      : alice   sent 2026-12-14T18:30:37+00:00
+  REJECTED  : ReplayError: message 82c097a6-a29b-4e2a-9995-ee44499629b7 was already received (replay)
   report    : signature_ok=True  integrity_ok=True  fresh=False
 
 ========================================================================
  STEP 9: Man-in-the-middle: a different server key is detected (key pinning)
 ========================================================================
-  impostor server fingerprint: 2C:3E:C8:23:6D:EC:70:31:57:AF:CA:E8:44:12:83:AE
+  impostor server fingerprint: B4:AD:F5:04:BC:B4:A9:CF:13:50:1F:C7:66:EB:6F:A9
   KeyPinningError: server key fingerprint changed!
-      pinned  : FD:A0:EC:8D:D2:D3:BC:59:5A:A4:1F:03:FB:17:79:8A
-      received: 2C:3E:C8:23:6D:EC:70:31:57:AF:CA:E8:44:12:83:AE
+      pinned  : 03:54:C7:BA:7C:80:9B:AF:14:3F:37:77:EA:EF:ED:71
+      received: B4:AD:F5:04:BC:B4:A9:CF:13:50:1F:C7:66:EB:6F:A9
     Possible man-in-the-middle attack - connection closed.
 
 ========================================================================
  STEP 10: Encrypted vault: batch-encrypt files with 4 EncryptionWorker threads
 ========================================================================
-  encrypted 6/6 files in 6 ms (one AES-256 key per file, RSA-wrapped)
+  encrypted 6/6 files in 7 ms (one AES-256 key per file, RSA-wrapped)
   file               size  sha256 original     sha256 decrypted    match
   grades.csv        36000  2d4776e211c99516    2d4776e211c99516    YES
   thesis.txt        72000  9b6fd9a23d141d49    9b6fd9a23d141d49    YES
@@ -99,15 +99,15 @@
 ========================================================================
  STEP 11: Key rotation: Alice replaces her key pair
 ========================================================================
-  old fingerprint: 55:89:20:A7:17:5C:FF:98:51:84:4C:1C:6D:6A:CA:76
-  new fingerprint: 51:3C:43:DA:C7:D6:28:B0:47:D4:7E:32:DE:E1:58:FD
-  archived: ['private.20261213T193654684363Z.revoked.pem', 'public.20261213T193654684363Z.revoked.pem']
-  from      : alice   sent 2026-12-13T19:36:55+00:00
+  old fingerprint: D7:41:1D:92:1C:8C:8E:F3:9B:17:4E:F2:F3:31:2F:0B
+  new fingerprint: B7:C3:2F:4B:3C:1F:6E:BC:4E:F8:BB:58:0B:6A:50:C1
+  archived: ['private.20261214T183039003548Z.revoked.pem', 'public.20261214T183039003548Z.revoked.pem']
+  from      : alice   sent 2026-12-14T18:30:39+00:00
   body      : 'This message is signed with my NEW key.'
   report    : signature_ok=True  integrity_ok=True  fresh=True
   key note  : contact key rotation verified
-  Bob now trusts: 51:3C:43:DA:C7:D6:28:B0:47:D4:7E:32:DE:E1:58:FD
-  from      : bob   sent 2026-12-13T19:36:55+00:00
+  Bob now trusts: B7:C3:2F:4B:3C:1F:6E:BC:4E:F8:BB:58:0B:6A:50:C1
+  from      : bob   sent 2026-12-14T18:30:39+00:00
   body      : 'Got it - replying to your new key.'
   report    : signature_ok=True  integrity_ok=True  fresh=True
 
