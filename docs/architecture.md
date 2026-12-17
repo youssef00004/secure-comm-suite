@@ -53,7 +53,11 @@ flowchart TB
         BC["block_cipher.py<br/>AES-256-GCM + EncryptionWorker"]
         PK["public_key.py<br/>RSA-2048 OAEP / PSS / hybrid"]
         HA["hashing.py<br/>SHA-256 / HMAC / MD5 (insecure)"]
-        AFS["aes_from_scratch.py<br/>educational AES-128"]
+    end
+    subgraph Edu["Educational, written from scratch (standard library only, never used for real traffic)"]
+        AFS["aes_from_scratch.py<br/>AES-128 encrypt + decrypt"]
+        SFS["sha256_from_scratch.py<br/>SHA-256"]
+        RFS["rsa_from_scratch.py<br/>textbook RSA, Miller-Rabin, CRT"]
     end
     CLI --> CL
     DEMO --> CL
@@ -71,6 +75,8 @@ flowchart TB
     SV --> AU
     SV --> INB
     AU --> USR
+    CLI --> SFS
+    RFS --> SFS
 ```
 
 Source: `docs/diagrams/component.mmd`
@@ -104,6 +110,9 @@ classDiagram
         +public_key() RSAPublicKey
         +fingerprint() str
         +rotate(password) str
+        +stage_rotation(password) dict
+        +finish_rotation(published_pem, password) str
+        +load_archived_privates(password) list
         +check_trust(user, key) str
         +retrust(user, key)
     }
@@ -112,6 +121,7 @@ classDiagram
         +register(username, password, public_key_pem)
         +verify(username, password)
         +get_public_key(username) str
+        +get_key_record(username) dict
         +set_public_key(username, pem)
         +list_users() list
     }
@@ -132,6 +142,7 @@ classDiagram
     class Client {
         +register(password)
         +login(password)
+        +logout()
         +send_message(to, text)
         +fetch_messages() list
         +rotate_keys(password)
@@ -144,7 +155,7 @@ classDiagram
     }
     class Vault {
         +encrypt_files(paths, workers) list
-        +decrypt_file(path, password) Path
+        +decrypt_file(path, password) VaultResult
     }
     RSAPrivateKey --> RSAPublicKey
     KeyStore --> RSAPrivateKey
@@ -165,7 +176,9 @@ Source: `docs/diagrams/class.mmd`
 | Purpose | Technique | Where |
 |---|---|---|
 | Confidentiality + integrity of data | AES-256-GCM (AEAD), 96-bit random nonce per encryption | `block_cipher.py` |
-| Teaching the block cipher internals | AES-128 from scratch, checked against FIPS-197 | `aes_from_scratch.py` |
+| Teaching the block cipher internals | AES-128 encryption and decryption from scratch, checked against FIPS-197 | `aes_from_scratch.py` |
+| Teaching the hash internals | SHA-256 from scratch, checked against the NIST vectors and `hashlib` | `sha256_from_scratch.py` |
+| Teaching the public key internals | Textbook RSA from scratch: Miller-Rabin, extended Euclid, CRT | `rsa_from_scratch.py` |
 | Key transport | RSA-2048 OAEP with SHA-256 | `public_key.wrap_key` |
 | Origin authentication / non-repudiation | RSA-PSS with SHA-256 | `public_key.sign` / `verify` |
 | Integrity digests | SHA-256, HMAC-SHA256 | `hashing.py` |
@@ -173,7 +186,7 @@ Source: `docs/diagrams/class.mmd`
 | Private key at rest | PKCS#8, scrypt + AES-256-CBC (pycryptodome `scryptAndAES256-CBC`) | `public_key.RSAPrivateKey.to_pem` |
 | Key identity | SHA-256 fingerprint of DER public key, TOFU trust store | `public_key.fingerprint`, `KeyStore` |
 | Transport security | RSA-OAEP handshake, pinned server key, AES-GCM frames, sequence-number AAD | `protocol.SecureChannel` |
-| Replay protection | message IDs + 5-minute freshness window; frame sequence numbers | `protocol.open_envelope`, `SecureChannel` |
+| Replay protection | message IDs + 7-day configurable freshness window; frame sequence numbers | `protocol.open_envelope`, `SecureChannel` |
 
 ## 6. Handshake (data in transit)
 
@@ -240,7 +253,7 @@ sequenceDiagram
     A->>S: send(envelope) [token]
     S->>S: append to inbox/bob.json (ciphertext only)
     B->>S: fetch [token]
-    S->>B: envelopes (inbox cleared)
+    S->>B: bounded envelopes (inbox retained)
     B->>S: get_public_key("alice")
     S->>B: alice public key PEM
     B->>B: TOFU check of alice fingerprint
@@ -248,7 +261,9 @@ sequenceDiagram
     B->>B: 2 unwrap K with bob_priv (OAEP)
     B->>B: 3 AES-GCM decrypt + tag check
     B->>B: 4 recompute SHA-256(body) and compare
-    B->>B: 5 msg_id not seen, timestamp within 5 min
+    B->>B: 5 msg_id not seen, timestamp within configured window
+    B->>S: ack(processed envelope digests, token)
+    S->>S: delete acknowledged envelopes
     B->>B: show body + report {signature_ok, integrity_ok, fresh}
 ```
 
@@ -256,19 +271,11 @@ Source: `docs/diagrams/send_receive.mmd`
 
 **Replay and freshness.** Replay protection does not rely on the clock alone: every client keeps the
 IDs of messages it has opened in `data/clients/<user>/seen_ids.json`, so a replayed envelope is
-rejected even after the client restarts. The 5-minute freshness window (`max_age`, default 300 s) is
-a parameter of `open_envelope`, because a recipient who was offline for longer than the window would
-otherwise lose legitimate messages. The demo and the tests use the default.
+rejected even after the client restarts. The default freshness window is seven days (`max_age`, default 604800 s), configurable from the CLI with `--message-max-age`. A future timestamp more than 60 seconds ahead or a timezone-less timestamp is refused. The server returns bounded batches (4 MiB of JSON before channel encryption) without removing them. The client acknowledges processed envelopes by SHA-256 of their canonical JSON; the server deletes only matching envelopes for that authenticated recipient. Interrupted fetches remain queued. A crash after replay-cache persistence but before presentation is still a limitation; this is not exactly-once delivery.
 
-**Key rotation.** When a user rotates, the client signs
-`{"type":"key_rotation","user","old_public_key","new_public_key"}` with **both** the old and the new
-private key and uploads it with the new public key (`update_public_key`, which also requires the
-password). The server copies `old_public_key` from its own records. A contact who trusted the old key
-verifies both signatures and moves its trust to the new key automatically. A contact who already
-trusts the new key also accepts messages that were signed with the old key just before the rotation.
-The rotating user keeps the archived private keys loaded, so messages that were already encrypted to
-the old key can still be read. A malicious server cannot produce the new-key signature, so it cannot
-use this path to slip in a key of its own (`test_forged_rotation_proof_is_rejected`).
+**Key rotation.** The client stages an encrypted journal containing both pairs, then submits a dual-signed rotation statement with the expected old public key. The server verifies both signatures and conditionally updates the directory. Only after a confirmed update does the client archive the old pair and install the new one. If the reply is lost or local installation is interrupted, the journal remains and the next login reconciles against the server's published key. Contacts verify a chain of up to 32 recent rotation statements from their trusted key; changes beyond that require manual re-trust. Old encrypted private keys remain available to decrypt pending messages and existing vault files. This assumes a single active client process per local account and does not provide secure revocation of compromised historical signing keys.
+
+The normal server requires an explicit passphrase (environment variable or CLI prompt). Vault encryption creates copies; plaintext originals and decrypted exports remain readable.
 
 ## 8. Registration and login
 
@@ -280,11 +287,17 @@ sequenceDiagram
     participant S as Server
     participant DB as UserStore (users.json)
     U->>C: register (password via getpass)
+    C->>C: validate username and password before generation
     C->>C: KeyStore.create(password): RSA keypair, private key PKCS#8 + scrypt + AES-256
     C->>S: register {username, password, public_key_pem} (inside SecureChannel)
     S->>DB: check username regex, password policy, duplicates
     S->>DB: salt = 16 random bytes, hash = scrypt(password, salt, N=2^14, r=8, p=1)
-    S->>C: ok + server stores public key in directory
+    alt accepted
+        S->>C: ok + server stores public key in directory
+    else definite registration rejection
+        S->>C: RegistrationError
+        C->>C: remove only newly generated local keys
+    end
     U->>C: login (password)
     C->>S: login {username, password}
     S->>DB: locked_until > now?
@@ -295,8 +308,11 @@ sequenceDiagram
         alt match
             S->>DB: failed_attempts = 0
             S->>C: token = secrets.token_urlsafe(32) (30 min TTL)
+            C->>S: get own published public key [token]
+            S->>C: directory key
+            C->>C: reconcile pending rotation if any; unlock and match local pair
         else mismatch or unknown user
-            S->>DB: failed_attempts += 1 (5 -> lock 60 s)
+            Note over S,DB: Known account only: count failures, lock after 5
             S->>C: "invalid username or password" (same message for both)
         end
     end
@@ -308,18 +324,19 @@ Source: `docs/diagrams/register_login.mmd`
 
 | Location | Content | Protection |
 |---|---|---|
-| `data/server/server_private.pem` | server RSA key | PKCS#8 encrypted with a server passphrase |
+| `data/server/server_private.pem` | server RSA key | PKCS#8 encrypted with a required server passphrase |
 | `data/server/users.json` | users, salts, scrypt hashes, public keys | no plaintext passwords |
-| `data/server/inbox/<user>.json` | pending envelopes | end-to-end ciphertext — server cannot read |
+| `data/server/inbox/<user>.json` | pending envelopes | encrypted message body; routing metadata readable |
 | `data/clients/<user>/private.pem` | user RSA key | PKCS#8 + scrypt + AES-256 |
 | `data/clients/<user>/trusted_keys.json` | contact fingerprints (TOFU) | integrity-relevant, not secret |
 | `data/clients/<user>/server_fingerprint.txt` | pinned server key | MITM defence |
 | `data/clients/<user>/seen_ids.json` | IDs of opened messages | replay defence across restarts |
+| `data/clients/<user>/pending_rotation.json` | encrypted old/new private PEMs and public keys | recovery journal, removed after reconciliation |
 | `*.scs` vault files | `SCSV` header + RSA-wrapped per-file key + AES-GCM ciphertext | AES-256-GCM |
 
 ## 10. Concurrency
 
 * `server.py` uses `socketserver.ThreadingTCPServer` — one thread per connection; a single
-  `threading.Lock` guards the user store and inbox files.
+  `threading.Lock` guards inbox files; the user store has its own `RLock`.
 * `vault.py` uses a pool of `EncryptionWorker` threads fed through a `queue.Queue`; a `None`
   sentinel per worker stops the pool.

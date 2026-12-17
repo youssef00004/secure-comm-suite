@@ -8,10 +8,12 @@ from __future__ import annotations
 import argparse
 import getpass
 import logging
+import os
+import math
 import sys
 from pathlib import Path
 
-from . import hashing
+from . import hashing, protocol, sha256_from_scratch
 from .client import Client
 from .exceptions import SCSError, UntrustedKeyError
 from .server import DEFAULT_HOST, DEFAULT_PORT, SCSServer
@@ -22,7 +24,7 @@ MENU = """
  1 Register            2 Login              3 Send message
  4 Inbox               5 Fingerprints       6 Hash a file
  7 Encrypt files to vault                  8 Decrypt vault file
- 9 Rotate my keys      0 Quit"""
+ 9 Rotate my keys      10 Logout            0 Quit"""
 
 
 def ok(msg: str) -> None:
@@ -77,8 +79,12 @@ def do_send(c: Client) -> None:
 
 
 def do_inbox(c: Client) -> None:
-    messages = c.fetch_messages()
-    if not messages:
+    messages = c.fetch_messages(max_age=c.message_max_age)
+    if c.more_messages:
+        warn("more messages are queued; open Inbox again")
+    if c.inbox_ack_failed:
+        warn("inbox processing/acknowledgement interrupted; reconnect and open Inbox again")
+    if not messages and not c.inbox_ack_failed:
         print("Inbox empty.")
     for m in messages:
         r = m.report
@@ -113,9 +119,16 @@ def do_fingerprints(c: Client) -> None:
             print(f"  {user:<20} {fp}  [trusted]")
 
 
+SCRATCH_HASH_LIMIT = 1024 * 1024  # the pure-Python SHA-256 is slow, so only cross-check files up to 1 MB
+
+
 def do_hash(_c: Client) -> None:
     path = Path(input("File to hash: ").strip().strip('"'))
-    print(f"SHA-256: {hashing.sha256_file(path)}")
+    digest = hashing.sha256_file(path)
+    print(f"SHA-256: {digest}")
+    if path.stat().st_size <= SCRATCH_HASH_LIMIT:
+        own = sha256_from_scratch.sha256_hex(path.read_bytes())
+        print(f"SHA-256 (from scratch): {own}  [{'matches' if own == digest else 'MISMATCH'}]")
     print(f"MD5    : {hashing.md5_insecure(path.read_bytes())}  (insecure, shown for comparison only)")
 
 
@@ -126,6 +139,7 @@ def _vault(c: Client) -> Vault:
 def do_vault_encrypt(c: Client) -> None:
     raw = input("Files to encrypt (separate with ';'): ")
     paths = [Path(p.strip().strip('"')) for p in raw.split(";") if p.strip()]
+    warn("Encrypted copies are created. Original plaintext files are not removed.")
     for r in _vault(c).encrypt_files(paths, workers=4):
         if r.ok:
             ok(f"{r.source.name} -> {r.output}  sha256={r.sha256[:16]}...")
@@ -147,6 +161,7 @@ def do_vault_decrypt(c: Client) -> None:
         results = vault.decrypt_all(pw)
     else:
         results = [vault.decrypt_file(files[int(choice) - 1], pw)]
+    warn("Decrypted exports are readable plaintext; protect them separately.")
     for r in results:
         if r.ok:
             ok(f"{r.source.name} -> {r.output}  sha256={r.sha256[:16]}...")
@@ -160,12 +175,22 @@ def do_rotate(c: Client) -> None:
     ok(f"keys rotated\n       old: {old}\n       new: {new}")
 
 
+def do_logout(c: Client) -> None:
+    c.logout()
+    ok("logged out")
+
+
 ACTIONS = {"1": do_register, "2": do_login, "3": do_send, "4": do_inbox, "5": do_fingerprints,
-           "6": do_hash, "7": do_vault_encrypt, "8": do_vault_decrypt, "9": do_rotate}
+           "6": do_hash, "7": do_vault_encrypt, "8": do_vault_decrypt, "9": do_rotate, "10": do_logout}
 
 
 def run_client(args: argparse.Namespace) -> None:
-    c = Client(args.host, args.port, args.user, args.data)
+    try:
+        c = Client(args.host, args.port, args.user, args.data)
+    except SCSError as exc:
+        fail(str(exc))
+        return
+    c.message_max_age = args.message_max_age
     try:
         while True:
             print(MENU.format(user=args.user))
@@ -185,12 +210,25 @@ def run_client(args: argparse.Namespace) -> None:
     except (KeyboardInterrupt, EOFError):
         print()
     finally:
-        c.close()
+        try:
+            c.logout()
+        except (OSError, SCSError):
+            warn("server logout could not be confirmed; token expires automatically")
+        finally:
+            c.close()
 
 
 def run_server(args: argparse.Namespace) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    srv = SCSServer(args.host, args.port, Path(args.data) / "server")
+    passphrase = os.environ.get("SCS_SERVER_PASSPHRASE") or getpass.getpass("Server key passphrase: ")
+    if not passphrase:
+        fail("a server passphrase is required")
+        return
+    try:
+        srv = SCSServer(args.host, args.port, Path(args.data) / "server", passphrase=passphrase)
+    except (ValueError, OSError, SCSError) as exc:
+        fail(str(exc))
+        return
     print(f"SCS server listening on {args.host}:{srv.port}")
     print(f"Server key fingerprint: {srv.fingerprint}")
     try:
@@ -211,7 +249,11 @@ def main(argv: list[str] | None = None) -> None:
         p.add_argument("--data", default="data", help="data directory (default: ./data)")
         if name == "client":
             p.add_argument("--user", required=True)
+            p.add_argument("--message-max-age", type=float, default=protocol.DEFAULT_MAX_AGE,
+                           help="maximum message age in seconds (default: 7 days)")
     args = parser.parse_args(argv)
+    if args.mode == "client" and (not math.isfinite(args.message_max_age) or args.message_max_age <= 0):
+        parser.error("--message-max-age must be a positive finite number")
     (run_server if args.mode == "server" else run_client)(args)
 
 

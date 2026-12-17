@@ -1,8 +1,8 @@
 """Relay server: ThreadingTCPServer that handles register/login/key directory/inbox commands over a SecureChannel.
 
 The server is deliberately *untrusted* for message content: it stores only end-to-end encrypted,
-signed envelopes and salted scrypt password hashes. Compromising its disk reveals no message
-plaintext and no passwords. It is trusted only for availability and for delivering public keys
+signed envelopes and salted scrypt password hashes. For honest clients the disk contains encrypted message bodies and salted password hashes, not their
+plaintext equivalents. Metadata remains visible. It is trusted for availability and delivering public keys
 (which clients double-check with TOFU fingerprints).
 
 Commands (JSON objects with a ``"cmd"`` field, sent inside the SecureChannel):
@@ -15,7 +15,8 @@ login                  username, password                           no
 get_public_key         username                                     yes
 list_users             —                                            yes
 send                   envelope                                     yes
-fetch                  —  (returns and clears the inbox)            yes
+fetch                  —  (returns a bounded batch)                  yes
+ack                    receipts                                     yes
 update_public_key      password, public_key, rotation (optional)    yes
 logout                 —                                            yes
 =====================  ===========================================  =============
@@ -30,15 +31,15 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from . import protocol, public_key as pk
-from .auth import SessionManager, UserStore
+from . import protocol, public_key as pk, hashing
+from .auth import SessionManager, UserStore, USERNAME_RE
 from .exceptions import AuthenticationError, ProtocolError, SCSError
 
 log = logging.getLogger("scs.server")
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5050
-DEFAULT_PASSPHRASE = "scs-dev-server-passphrase"  # override with SCS_SERVER_PASSPHRASE
+MAX_FETCH_BYTES = 4 * 1024 * 1024  # before channel encryption/base64; below 16 MiB frame limit
 MAX_INBOX = 1000  # envelopes per user, to bound disk usage
 MAX_ENVELOPE = 1024 * 1024  # bytes of JSON per envelope (text messages are tiny)
 IDLE_TIMEOUT = 300.0  # seconds a connection may stay silent before the server drops it
@@ -79,7 +80,7 @@ class _Handler(socketserver.BaseRequestHandler):
             response = self.server.handle_command(request, peer)
             try:
                 channel.send(response)
-            except OSError:
+            except (OSError, SCSError):
                 return
 
 
@@ -97,7 +98,9 @@ class SCSServer(socketserver.ThreadingTCPServer):
         self.idle_timeout = idle_timeout
         self.inbox_dir = self.data_dir / "inbox"
         self.inbox_dir.mkdir(parents=True, exist_ok=True)
-        passphrase = passphrase or os.environ.get("SCS_SERVER_PASSPHRASE", DEFAULT_PASSPHRASE)
+        passphrase = passphrase or os.environ.get("SCS_SERVER_PASSPHRASE")
+        if not passphrase:
+            raise ValueError("provide SCS_SERVER_PASSPHRASE or an explicit server passphrase")
         self.private_key = load_or_create_server_key(self.data_dir, passphrase)
         self.fingerprint = pk.fingerprint(self.private_key.public_key())
         self.users = UserStore(self.data_dir / "users.json", lockout_seconds=lockout_seconds)
@@ -113,22 +116,26 @@ class SCSServer(socketserver.ThreadingTCPServer):
     def handle_command(self, req: dict[str, Any], peer: str = "-") -> dict[str, Any]:
         """Run one command and return the response dict. Never logs passwords, keys or tokens."""
         cmd = req.get("cmd")
+        allowed = ("register", "login", "get_public_key", "list_users", "send", "fetch", "ack", "update_public_key", "logout")
+        log_cmd = cmd if cmd in allowed else "unknown"
         user = req.get("username") if cmd in ("register", "login") else None
+        if not isinstance(user, str) or not USERNAME_RE.fullmatch(user):
+            user = None
         try:
             if cmd in ("register", "login"):
                 result = getattr(self, f"_cmd_{cmd}")(req)
-            elif cmd in ("get_public_key", "list_users", "send", "fetch", "update_public_key", "logout"):
+            elif cmd in ("get_public_key", "list_users", "send", "fetch", "ack", "update_public_key", "logout"):
                 user = self.sessions.validate(req.get("token"))
                 result = getattr(self, f"_cmd_{cmd}")(req, user)
             else:
                 raise ProtocolError(f"unknown command {cmd!r}")
-            log.info("%s %s user=%s ok", peer, cmd, user)
+            log.info("%s %s user=%s ok", peer, log_cmd, user)
             return {"ok": True, **result}
         except SCSError as exc:
-            log.info("%s %s user=%s error=%s", peer, cmd, user, type(exc).__name__)
+            log.info("%s %s user=%s error=%s", peer, log_cmd, user, type(exc).__name__)
             return {"ok": False, "error": str(exc), "error_type": type(exc).__name__}
         except (ValueError, TypeError, KeyError) as exc:
-            log.info("%s %s user=%s error=BadRequest", peer, cmd, user)
+            log.info("%s %s user=%s error=BadRequest", peer, log_cmd, user)
             return {"ok": False, "error": f"bad request: {type(exc).__name__}",
                     "error_type": "ProtocolError"}
 
@@ -143,10 +150,10 @@ class SCSServer(socketserver.ThreadingTCPServer):
 
     def _cmd_get_public_key(self, req: dict[str, Any], _user: str) -> dict[str, Any]:
         username = req.get("username")
-        pem = self.users.get_public_key(username)
-        if pem is None:
+        record = self.users.get_key_record(username)
+        if record is None:
             raise ProtocolError(f"unknown user {username!r}")
-        return {"username": username, "public_key": pem, "rotation": self.users.get_rotation(username)}
+        return {"username": username, **record}
 
     def _cmd_list_users(self, _req: dict[str, Any], _user: str) -> dict[str, Any]:
         return {"users": self.users.list_users()}
@@ -171,22 +178,48 @@ class SCSServer(socketserver.ThreadingTCPServer):
         return {"msg_id": env.get("msg_id")}
 
     def _cmd_fetch(self, _req: dict[str, Any], user: str) -> dict[str, Any]:
+        """Return a bounded batch without removing anything until acknowledgement."""
         with self.lock:
             inbox = self._read_inbox(user)
-            self._write_inbox(user, [])
-        return {"envelopes": inbox}
+            batch = []
+            size = 128  # space for response wrapper
+            for env in inbox:
+                cost = len(json.dumps(env).encode("utf-8")) + 2
+                if size + cost > MAX_FETCH_BYTES:
+                    if not batch:
+                        raise ProtocolError("stored envelope exceeds fetch limit")
+                    break
+                batch.append(env)
+                size += cost
+        return {"envelopes": batch, "more": len(batch) < len(inbox)}
+
+    def _cmd_ack(self, req: dict[str, Any], user: str) -> dict[str, Any]:
+        receipts = req.get("receipts")
+        if (not isinstance(receipts, list) or len(receipts) > MAX_INBOX
+                or any(not isinstance(x, str) or len(x) != 64 for x in receipts)):
+            raise ProtocolError("invalid acknowledgement receipts")
+        remaining = set(receipts)
+        with self.lock:
+            inbox = self._read_inbox(user)
+            kept = [env for env in inbox if hashing.sha256_bytes(protocol.canonical_json(env)) not in remaining]
+            self._write_inbox(user, kept)
+        return {}
 
     def _cmd_update_public_key(self, req: dict[str, Any], user: str) -> dict[str, Any]:
-        self.users.verify(user, req.get("password"))  # re-authenticate for a sensitive change
+        self.users.verify(user, req.get("password"))
+        old_pem = self.users.get_public_key(user)
+        new_pem = req.get("public_key")
         rotation = req.get("rotation")
-        if isinstance(rotation, dict):
-            # the old key comes from OUR records, never from the request; clients verify both signatures
-            rotation = {"old_public_key": self.users.get_public_key(user),
-                        "signature_old": str(rotation.get("signature_old", "")),
-                        "signature_new": str(rotation.get("signature_new", ""))}
-        else:
-            rotation = None
-        self.users.set_public_key(user, req.get("public_key"), rotation)
+        if req.get("expected_old_public_key") != old_pem or not isinstance(rotation, dict):
+            raise ProtocolError("rotation needs current key and dual-signed proof")
+        old_key, new_key = pk.RSAPublicKey.from_pem(old_pem), pk.RSAPublicKey.from_pem(new_pem)
+        statement = protocol.rotation_statement(user, old_pem, new_pem)
+        if (old_key == new_key or not pk.verify(statement, protocol.b64d(rotation.get("signature_old", "")), old_key)
+                or not pk.verify(statement, protocol.b64d(rotation.get("signature_new", "")), new_key)):
+            raise AuthenticationError("invalid key rotation proof")
+        proof = {"old_public_key": old_pem, "signature_old": rotation["signature_old"],
+                 "signature_new": rotation["signature_new"], "new_public_key": new_pem}
+        self.users.set_public_key(user, new_pem, proof, expected_old=old_pem)
         return {}
 
     def _cmd_logout(self, req: dict[str, Any], _user: str) -> dict[str, Any]:

@@ -8,3 +8,4 @@ data/
 .coverage
 htmlcov/
 .pytest_cache/
+dist/

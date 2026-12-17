@@ -11,8 +11,8 @@ Password storage
 Online guessing
     After ``max_attempts`` (5) consecutive failures the account is locked for ``lockout_seconds`` (60).
     Unknown users and wrong passwords produce the *same* error message, and unknown users still pay
-    for one scrypt computation, so neither the message nor the response time reveals which usernames
-    exist.
+    for one scrypt computation to reduce timing differences. Lockout and registration can still reveal
+    account existence; exact response times are not guaranteed equal.
 
 Sessions
     A successful login returns ``secrets.token_urlsafe(32)`` (256 bits of randomness); tokens expire
@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import public_key as pk
-from .exceptions import AccountLockedError, AuthenticationError, RegistrationError
+from .exceptions import AccountLockedError, AuthenticationError, RegistrationError, ProtocolError
 
 USERNAME_RE = re.compile(r"^[a-z0-9_]{3,20}$")
 SCRYPT_PARAMS = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32}
@@ -175,8 +175,16 @@ class UserStore:
             record = self._load().get(username)
             return record.get("rotation") if record else None
 
+    def get_key_record(self, username: str) -> dict[str, Any] | None:
+        with self._lock:
+            record = self._load().get(username)
+            if record is None:
+                return None
+            return {"public_key": record["public_key_pem"], "rotation": record.get("rotation"),
+                    "rotation_history": record.get("rotation_history", [])}
+
     def set_public_key(self, username: str, public_key_pem: str,
-                       rotation: dict[str, str] | None = None) -> None:
+                       rotation: dict[str, str] | None = None, *, expected_old: str | None = None) -> None:
         """Replace a user's public key (key rotation). The caller must have re-authenticated the user.
 
         ``rotation`` optionally stores a statement signed with the *old* key vouching for the new one,
@@ -187,8 +195,20 @@ class UserStore:
             users = self._load()
             if username not in users:
                 raise AuthenticationError(INVALID_CREDENTIALS)
-            users[username]["public_key_pem"] = public_key_pem
-            users[username]["rotation"] = rotation
+            record = users[username]
+            if expected_old is not None and record["public_key_pem"] != expected_old:
+                raise ProtocolError("public key changed concurrently; retry after login")
+            if expected_old is not None and rotation is not None:
+                history = record.get("rotation_history", [])
+                if not history and record.get("rotation"):
+                    previous = record["rotation"]
+                    history = [{**previous, "new_public_key": expected_old}]
+                record["rotation_history"] = (history + [rotation])[-32:]
+            else:
+                # Unverified administrative changes break the previous continuity chain.
+                record["rotation_history"] = []
+            record["public_key_pem"] = public_key_pem
+            record["rotation"] = rotation
             self._save(users)
 
 

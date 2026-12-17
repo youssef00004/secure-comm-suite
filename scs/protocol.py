@@ -32,7 +32,7 @@ from .exceptions import (IntegrityError, KeyPinningError, ProtocolError, ReplayE
 
 MAX_FRAME = 16 * 1024 * 1024  # 16 MB
 HEADER = struct.Struct(">I")  # 4-byte big-endian length prefix
-DEFAULT_MAX_AGE = 300.0  # seconds: freshness window for envelopes
+DEFAULT_MAX_AGE = 7 * 24 * 60 * 60.0  # seconds: offline-message freshness window
 MAX_CLOCK_SKEW = 60.0  # tolerate a sender clock up to 1 minute ahead
 
 ENVELOPE_FIELDS = ("msg_id", "from", "to", "timestamp", "wrapped_key", "nonce", "ciphertext", "tag")
@@ -260,8 +260,8 @@ def open_envelope(env: dict[str, Any], recipient: str,
             break
         except IntegrityError:
             continue
-    if aes_key is None:
-        raise IntegrityError("RSA-OAEP unwrap failed: message not encrypted for any of my keys")
+    if aes_key is None or len(aes_key) != 32:
+        raise IntegrityError("RSA-OAEP unwrap failed or invalid AES-256 key")
     blob = {k: b64d(env[k]) for k in ("nonce", "ciphertext", "tag")}
     try:
         payload = json.loads(block_cipher.decrypt(blob, aes_key, aad=envelope_aad(env)))
@@ -278,7 +278,9 @@ def open_envelope(env: dict[str, Any], recipient: str,
         raise ReplayError(f"message {env['msg_id']} was already received (replay)")
     try:
         sent = datetime.fromisoformat(env["timestamp"])
-    except ValueError as exc:
+        if sent.utcoffset() is None:
+            raise ValueError("timezone required")
+    except (ValueError, OverflowError) as exc:
         raise ProtocolError("invalid timestamp") from exc
     age = ((now or datetime.now(timezone.utc)) - sent).total_seconds()
     if age > max_age or age < -MAX_CLOCK_SKEW:

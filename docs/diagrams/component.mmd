@@ -20,7 +20,11 @@ flowchart TB
         BC["block_cipher.py<br/>AES-256-GCM + EncryptionWorker"]
         PK["public_key.py<br/>RSA-2048 OAEP / PSS / hybrid"]
         HA["hashing.py<br/>SHA-256 / HMAC / MD5 (insecure)"]
-        AFS["aes_from_scratch.py<br/>educational AES-128"]
+    end
+    subgraph Edu["Educational, written from scratch (standard library only, never used for real traffic)"]
+        AFS["aes_from_scratch.py<br/>AES-128 encrypt + decrypt"]
+        SFS["sha256_from_scratch.py<br/>SHA-256"]
+        RFS["rsa_from_scratch.py<br/>textbook RSA, Miller-Rabin, CRT"]
     end
     CLI --> CL
     DEMO --> CL
@@ -38,3 +42,5 @@ flowchart TB
     SV --> AU
     SV --> INB
     AU --> USR
+    CLI --> SFS
+    RFS --> SFS

@@ -54,7 +54,7 @@ def test_register_login_and_exchange_both_ways(alice_bob, server: SCSServer, tmp
     assert to_bob.ok and to_bob.body == "Hi Bob, the report is ready." and to_bob.sender == "alice"
     assert to_bob.report == {"signature_ok": True, "integrity_ok": True, "fresh": True}
     assert to_alice.ok and to_alice.body == "Thanks Alice!"
-    assert bob.fetch_messages() == []  # fetch clears the inbox
+    assert bob.fetch_messages() == []  # client acknowledged the processed inbox
     # pinned server key on disk matches the real server key
     assert alice.pin_path.read_text().strip() == server.fingerprint
     assert alice.contact_fingerprint("bob")["server"] == bob.keystore.fingerprint()
@@ -214,6 +214,7 @@ def test_registration_rules_over_network(server: SCSServer, tmp_path: Path) -> N
     with pytest.raises(RegistrationError):
         c.register("weak")
     c.register("carol-pass-1")
+    assert c.login("carol-pass-1")
     with pytest.raises(RegistrationError, match="taken"):
         c.register("carol-pass-1")
     c.close()

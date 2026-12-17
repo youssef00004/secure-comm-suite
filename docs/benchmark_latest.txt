@@ -1,0 +1,23 @@
+Machine: Intel64 Family 6 Model 183 Stepping 1, GenuineIntel | Windows 11 | Python 3.13.2
+
+| Data size | AES-256-GCM encrypt | RSA-2048-OAEP encrypt (190-byte chunks) | SHA-256 | Hybrid RSA+AES encrypt |
+|---|---|---|---|---|
+| 1 KB | 0.033 ms | 0.4 ms (6 RSA ops) | 0.004 ms | 0.100 ms |
+| 1 MB | 0.418 ms | 378.1 ms (5519 RSA ops) | 0.460 ms | 0.479 ms |
+| 10 MB | 4.813 ms | 4485.1 ms (55189 RSA ops) | 4.658 ms | 4.624 ms |
+
+| Single RSA-2048 operation | Time |
+|---|---|
+| OAEP unwrap (private key) | 0.54 ms |
+| PSS sign 1 KB (private key) | 0.56 ms |
+| Key pair generation | 44 ms |
+
+| Operation | From scratch (pure Python) | Library / built-in | Slowdown |
+|---|---|---|---|
+| AES-128 encrypt one block | 0.0984 ms | 0.0012 ms | 82.0x |
+| AES-128 decrypt one block | 0.2488 ms | 0.0011 ms | 226.2x |
+| SHA-256 of 64 KB | 125.1282 ms | 0.0317 ms | 3,947.3x |
+| RSA-2048 c^d mod n (square-and-multiply vs built-in pow) | 19.5771 ms | 14.7589 ms | 1.3x |
+| RSA-2048 key generation | 513.6053 ms | 92.2304 ms | 5.6x |
+
+CRT speed-up for our RSA-2048 decryption: 21.4 ms -> 5.8 ms (3.7x faster)
